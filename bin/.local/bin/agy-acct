@@ -1,0 +1,114 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+usage() {
+  cat <<'EOF'
+Usage:
+  agy-acct <account> [agy args...]
+  agy-acct --list
+  agy-acct --help
+
+Run Antigravity CLI (agy) with an isolated account directory while keeping
+$HOME unchanged for agy and all subprocesses.
+
+Uses bubblewrap (bwrap) to bind-mount:
+  ${AGY_ACCOUNTS_DIR:-$HOME/.agy-accounts}/<account>/antigravity-cli
+onto:
+  $HOME/.gemini/antigravity-cli
+
+and unsets DBUS_SESSION_BUS_ADDRESS so each account stores its OAuth token
+inside its own isolated directory instead of colliding in the shared keyring.
+
+Environment overrides:
+  AGY_ACCOUNTS_DIR  Base directory for account profiles (default: ~/.agy-accounts)
+  AGY_BIN           Path to the agy executable (default: resolved from PATH or ~/.local/bin/agy)
+EOF
+}
+
+accounts_dir="${AGY_ACCOUNTS_DIR:-$HOME/.agy-accounts}"
+target_cli_dir="$HOME/.gemini/antigravity-cli"
+
+list_accounts() {
+  if [[ ! -d "$accounts_dir" ]]; then
+    printf 'No accounts found in %s\n' "$accounts_dir"
+    return 0
+  fi
+
+  local found=0
+  local entry name token_file status
+  for entry in "$accounts_dir"/*; do
+    [[ -d "$entry" ]] || continue
+    found=1
+    name="$(basename -- "$entry")"
+    token_file="$entry/antigravity-cli/antigravity-oauth-token"
+    if [[ -s "$token_file" ]]; then
+      status="authenticated"
+    else
+      status="not signed in"
+    fi
+    printf '%-20s %s\n' "$name" "$status"
+  done
+
+  if [[ "$found" -eq 0 ]]; then
+    printf 'No accounts found in %s\n' "$accounts_dir"
+  fi
+}
+
+if [[ $# -eq 0 ]]; then
+  usage >&2
+  exit 2
+fi
+
+case "$1" in
+  -h|--help)
+    usage
+    exit 0
+    ;;
+  -l|--list)
+    list_accounts
+    exit 0
+    ;;
+esac
+
+account="$1"
+shift
+
+if [[ ! "$account" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
+  printf 'agy-acct: invalid account name %q (use letters, digits, ., _, -)\n' "$account" >&2
+  exit 2
+fi
+
+if ! command -v bwrap >/dev/null 2>&1; then
+  printf 'agy-acct: bubblewrap (bwrap) is required but not found in PATH\n' >&2
+  exit 1
+fi
+
+agy_bin="${AGY_BIN:-}"
+if [[ -z "$agy_bin" ]]; then
+  if command -v agy >/dev/null 2>&1; then
+    agy_bin="$(command -v agy)"
+  elif [[ -x "$HOME/.local/bin/agy" ]]; then
+    agy_bin="$HOME/.local/bin/agy"
+  else
+    printf 'agy-acct: agy executable not found in PATH or %s/.local/bin/agy\n' "$HOME" >&2
+    exit 1
+  fi
+fi
+
+if [[ ! -x "$agy_bin" ]]; then
+  printf 'agy-acct: %s is not executable\n' "$agy_bin" >&2
+  exit 1
+fi
+
+acct_root="$accounts_dir/$account"
+acct_cli_dir="$acct_root/antigravity-cli"
+
+mkdir -p "$acct_cli_dir" "$target_cli_dir"
+chmod 700 "$acct_root" "$acct_cli_dir"
+
+exec bwrap \
+  --dev-bind / / \
+  --bind "$acct_cli_dir" "$target_cli_dir" \
+  --unsetenv DBUS_SESSION_BUS_ADDRESS \
+  --setenv AGY_ACCOUNT "$account" \
+  -- "$agy_bin" "$@"

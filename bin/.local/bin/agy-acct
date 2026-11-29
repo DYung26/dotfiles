@@ -5,6 +5,7 @@ usage() {
   cat <<'EOF'
 Usage:
   agy-acct <account> [agy args...]
+  agy-acct default [agy args...]
   agy-acct --list
   agy-acct --help
 
@@ -16,8 +17,16 @@ Uses bubblewrap (bwrap) to bind-mount:
 onto:
   $HOME/.gemini/antigravity-cli
 
-and unsets DBUS_SESSION_BUS_ADDRESS so each account stores its OAuth token
-inside its own isolated directory instead of colliding in the shared keyring.
+and isolates $HOME/.gemini/config/config.json per account (for per-account
+cliRemoteControlHostname) while keeping mcp_config.json, plugins/, and
+projects/ shared with the host.
+
+Unsets DBUS_SESSION_BUS_ADDRESS for named accounts so each account stores its
+OAuth token inside its own isolated directory instead of colliding in the
+shared keyring.
+
+Passing "default" as <account> runs agy directly against the default profile
+(without bwrap or unsetting DBUS_SESSION_BUS_ADDRESS).
 
 Environment overrides:
   AGY_ACCOUNTS_DIR  Base directory for account profiles (default: ~/.agy-accounts)
@@ -27,6 +36,7 @@ EOF
 
 accounts_dir="${AGY_ACCOUNTS_DIR:-$HOME/.agy-accounts}"
 target_cli_dir="$HOME/.gemini/antigravity-cli"
+target_config_dir="$HOME/.gemini/config"
 
 list_accounts() {
   if [[ ! -d "$accounts_dir" ]]; then
@@ -78,11 +88,6 @@ if [[ ! "$account" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
   exit 2
 fi
 
-if ! command -v bwrap >/dev/null 2>&1; then
-  printf 'agy-acct: bubblewrap (bwrap) is required but not found in PATH\n' >&2
-  exit 1
-fi
-
 agy_bin="${AGY_BIN:-}"
 if [[ -z "$agy_bin" ]]; then
   if command -v agy >/dev/null 2>&1; then
@@ -100,15 +105,56 @@ if [[ ! -x "$agy_bin" ]]; then
   exit 1
 fi
 
+if [[ "$account" == "default" ]]; then
+  export AGY_ACCOUNT="default"
+  exec "$agy_bin" "$@"
+fi
+
+if ! command -v bwrap >/dev/null 2>&1; then
+  printf 'agy-acct: bubblewrap (bwrap) is required but not found in PATH\n' >&2
+  exit 1
+fi
+
 acct_root="$accounts_dir/$account"
 acct_cli_dir="$acct_root/antigravity-cli"
+acct_config_dir="$acct_root/config"
 
-mkdir -p "$acct_cli_dir" "$target_cli_dir"
-chmod 700 "$acct_root" "$acct_cli_dir"
+mkdir -p "$acct_cli_dir" "$acct_config_dir" "$target_cli_dir" "$target_config_dir"
+chmod 700 "$acct_root" "$acct_cli_dir" "$acct_config_dir"
+
+# Seed per-account config.json once from the host config without carrying over
+# the host's cliRemoteControlHostname so each account gets its own instance name.
+if [[ ! -f "$acct_config_dir/config.json" && -f "$target_config_dir/config.json" ]]; then
+  if command -v jq >/dev/null 2>&1; then
+    jq 'del(.userSettings.cliRemoteControlHostname, .cliRemoteControlHostname)' \
+      "$target_config_dir/config.json" > "$acct_config_dir/config.json"
+  else
+    cp "$target_config_dir/config.json" "$acct_config_dir/config.json"
+  fi
+  chmod 600 "$acct_config_dir/config.json"
+fi
+
+bwrap_args=(
+  --dev-bind / /
+  --bind "$acct_cli_dir" "$target_cli_dir"
+  --bind "$acct_config_dir" "$target_config_dir"
+)
+
+# Keep shared ~/.gemini/config entries visible inside the isolated config mount.
+for shared_dir in plugins projects; do
+  if [[ -d "$target_config_dir/$shared_dir" ]]; then
+    mkdir -p "$acct_config_dir/$shared_dir"
+    bwrap_args+=(--bind "$target_config_dir/$shared_dir" "$target_config_dir/$shared_dir")
+  fi
+done
+
+if [[ -f "$target_config_dir/mcp_config.json" ]]; then
+  : >> "$acct_config_dir/mcp_config.json"
+  bwrap_args+=(--bind "$target_config_dir/mcp_config.json" "$target_config_dir/mcp_config.json")
+fi
 
 exec bwrap \
-  --dev-bind / / \
-  --bind "$acct_cli_dir" "$target_cli_dir" \
+  "${bwrap_args[@]}" \
   --unsetenv DBUS_SESSION_BUS_ADDRESS \
   --setenv AGY_ACCOUNT "$account" \
   -- "$agy_bin" "$@"

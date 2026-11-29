@@ -12,8 +12,12 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     UV_LINK_MODE=copy
 
+# Install into the image so host UV cache cleanup cannot remove live modules.
+RUN uv pip install --system --no-cache "workspace-mcp==2.6.0" \
+    && python -c "from key_value.aio.stores.memory import MemoryStore; import core.server"
+
 WORKDIR /app
 EXPOSE 8003
 
-ENTRYPOINT ["uvx"]
-CMD ["workspace-mcp", "--transport", "streamable-http", "--tool-tier", "complete"]
+ENTRYPOINT ["workspace-mcp"]
+CMD ["--transport", "streamable-http", "--tool-tier", "complete"]

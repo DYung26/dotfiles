@@ -28,3 +28,6 @@ skilljack/.skilljack/config.local.json
 
 // Local BURST provider credentials; never sync secrets between devices.
 burst-systemd/.config/burst/providers.env
+
+// Local Chronix Notify API credentials; never sync secrets between devices.
+chronix/.config/chronix/notify.env

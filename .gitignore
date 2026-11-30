@@ -349,3 +349,6 @@ aisp/.config/aisp/aisp.env
 
 # BURST provider credentials (local-only; Stow links this into ~/.config).
 burst-systemd/.config/burst/providers.env
+
+# Chronix Notify API credentials (local-only; Stow links this into ~/.config).
+chronix/.config/chronix/notify.env

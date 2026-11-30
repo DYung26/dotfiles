@@ -1,0 +1,17 @@
+[Unit]
+Description=VitePress Docs Portal (mdsync)
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/Projects/mdsync/portal
+Environment="PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin"
+Environment="DOCS_DIR=%h/Projects/google_docs"
+Environment="NODE_OPTIONS=--max-old-space-size=384"
+ExecStartPre=%h/.local/bin/node %h/Projects/mdsync/portal/scripts/prepare-docs.mjs
+ExecStart=%h/Projects/mdsync/portal/node_modules/.bin/vitepress dev . --host 127.0.0.1 --port 4173
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

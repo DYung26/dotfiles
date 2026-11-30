@@ -11,3 +11,8 @@ case ":$PATH:" in
   *":$HOME/bin:"*) ;;
   *) export PATH="$HOME/bin:$PATH" ;;
 esac
+
+# Load Vite+ CLI and package-manager environment when installed.
+if [[ -f "$HOME/.config/vite-plus/env" ]]; then
+  . "$HOME/.config/vite-plus/env"
+fi

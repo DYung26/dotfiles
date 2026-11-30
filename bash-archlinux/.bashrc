@@ -7,6 +7,11 @@ if [ -f /usr/share/git/completion/git-prompt.sh ]; then
     . /usr/share/git/completion/git-prompt.sh
 fi
 
+# Load Vite+ for login and interactive Bash sessions when installed.
+if [[ -f "$HOME/.config/vite-plus/env" ]]; then
+    . "$HOME/.config/vite-plus/env"
+fi
+
 # If not running interactively, don't do anything
 [[ $- != *i* ]] && return
 

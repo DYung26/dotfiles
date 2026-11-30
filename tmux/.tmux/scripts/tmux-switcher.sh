@@ -34,6 +34,8 @@ TMUX_WINDOW_SNAPSHOT_LOADED=0
 declare -a LEVEL1_KINDS=()
 declare -a LEVEL1_VALUES=()
 declare -a LEVEL1_LABELS=()
+declare -a LEVEL1_PATHS=()
+declare -A REPO_PATHS=()
 
 error() {
   printf 'tmux switcher: %s\n' "$*" >&2
@@ -64,11 +66,39 @@ session_name_for_repo() {
   printf '%s\n' "${SESSION_NAME_OVERRIDES[$repo]:-$repo}"
 }
 
+resolve_repo_path() {
+  local repo=$1
+  local candidate
+
+  if [[ -n ${REPO_PATHS[$repo]:-} ]]; then
+    printf '%s\n' "${REPO_PATHS[$repo]}"
+    return 0
+  fi
+
+  for candidate in "$PROJECTS_DIR"/*/repos/"$repo"; do
+    [[ -d $candidate ]] || continue
+    [[ -d $candidate/.git || -f $candidate/.git ]] || continue
+    printf '%s\n' "$candidate"
+    return 0
+  done
+
+  candidate=$PROJECTS_DIR/$repo
+  if [[ -d $candidate && ( -d $candidate/.git || -f $candidate/.git ) ]]; then
+    printf '%s\n' "$candidate"
+    return 0
+  fi
+
+  return 1
+}
+
 default_branch_window_name() {
   local repo=$1
-  local repo_path=$PROJECTS_DIR/$repo
+  local repo_path=${2:-}
   local branch=
 
+  if [[ -z $repo_path ]]; then
+    repo_path=$(resolve_repo_path "$repo") || return 1
+  fi
   [[ -d $repo_path/.git || -f $repo_path/.git ]] || return 1
 
   branch=$(git -C "$repo_path" symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null || true)
@@ -97,7 +127,7 @@ append_worktree_entry() {
   canonical=$(realpath -e -- "$path") || return 0
 
   if [[ $canonical == "$repo_path" ]]; then
-    name=$(default_branch_window_name "$repo") || return 1
+    name=$(default_branch_window_name "$repo" "$repo_path") || return 1
   elif [[ -n ${WORKTREE_ALIAS_NAMES[$canonical]:-} ]]; then
     name=${WORKTREE_ALIAS_NAMES[$canonical]}
   elif [[ -n $branch ]]; then
@@ -134,7 +164,7 @@ sort_worktree_entries() {
 
 load_worktrees() {
   local repo=$1
-  local repo_path=$PROJECTS_DIR/$repo
+  local repo_path=${2:-}
   local canonical_repo_path field record_path branch head prunable
   local worktree_dir alias alias_name alias_path
 
@@ -142,9 +172,15 @@ load_worktrees() {
   WORKTREE_PATHS=()
   WORKTREE_ALIAS_NAMES=()
 
+  if [[ -z $repo_path ]]; then
+    repo_path=$(resolve_repo_path "$repo") || return 1
+  fi
   [[ -d $repo_path/.git || -f $repo_path/.git ]] || return 1
   canonical_repo_path=$(realpath -e -- "$repo_path") || return 1
-  worktree_dir=$PROJECTS_DIR/${repo}.wt
+  worktree_dir=${repo_path}.wt
+  if [[ ! -d $worktree_dir && -d ${canonical_repo_path}.wt ]]; then
+    worktree_dir=${canonical_repo_path}.wt
+  fi
 
   if [[ -d $worktree_dir ]]; then
     for alias in "$worktree_dir"/*; do
@@ -362,11 +398,14 @@ append_level1_entry() {
   LEVEL1_KINDS+=("$1")
   LEVEL1_VALUES+=("$2")
   LEVEL1_LABELS+=("$3")
+  LEVEL1_PATHS+=("${4:-}")
 }
 
 sort_level1_entries() {
   local index entry
-  local -a entries=() kinds=() values=() labels=()
+  local -a entries=() kinds=() values=() labels=() paths=()
+
+  ((${#LEVEL1_LABELS[@]} > 0)) || return 0
 
   mapfile -t entries < <(
     for index in "${!LEVEL1_LABELS[@]}"; do
@@ -379,11 +418,13 @@ sort_level1_entries() {
     kinds+=("${LEVEL1_KINDS[$index]}")
     values+=("${LEVEL1_VALUES[$index]}")
     labels+=("${LEVEL1_LABELS[$index]}")
+    paths+=("${LEVEL1_PATHS[$index]}")
   done
 
   LEVEL1_KINDS=("${kinds[@]}")
   LEVEL1_VALUES=("${values[@]}")
   LEVEL1_LABELS=("${labels[@]}")
+  LEVEL1_PATHS=("${paths[@]}")
 }
 
 load_active_sessions() {
@@ -396,20 +437,60 @@ load_active_sessions() {
 }
 
 build_level1() {
-  local repo_dir repo session live label
+  local repo_dir repo project canonical session live label display_name
   local -A claimed_sessions=()
+  local -A seen_canonical_paths=()
 
   load_active_sessions
   LEVEL1_KINDS=()
   LEVEL1_VALUES=()
   LEVEL1_LABELS=()
+  LEVEL1_PATHS=()
+  REPO_PATHS=()
+
+  # Discover multi-repo project workspaces first so canonical repos/ entries
+  # take precedence over any legacy flat symlinks in $PROJECTS_DIR.
+  for repo_dir in "$PROJECTS_DIR"/*/repos/*/; do
+    [[ -d $repo_dir ]] || continue
+    repo_dir=${repo_dir%/}
+    [[ -d $repo_dir/.git || -f $repo_dir/.git ]] || continue
+
+    canonical=$(realpath -e -- "$repo_dir" 2>/dev/null || true)
+    [[ -n $canonical ]] || continue
+    [[ -n ${seen_canonical_paths[$canonical]:-} ]] && continue
+    seen_canonical_paths["$canonical"]=1
+
+    repo=${repo_dir##*/}
+    project=${repo_dir%/repos/*}
+    project=${project##*/}
+    REPO_PATHS["$repo"]=$repo_dir
+
+    session=$(session_name_for_repo "$repo")
+    claimed_sessions["$session"]=1
+
+    display_name="$project/$repo"
+    if [[ -n ${ACTIVE_SESSIONS[$session]:-} ]]; then
+      label=$display_name
+    else
+      label="$display_name (new)"
+    fi
+
+    append_level1_entry repo "$repo" "$label" "$repo_dir"
+  done
 
   for repo_dir in "$PROJECTS_DIR"/*/; do
     [[ -d $repo_dir ]] || continue
     repo_dir=${repo_dir%/}
     [[ -d $repo_dir/.git || -f $repo_dir/.git ]] || continue
 
+    canonical=$(realpath -e -- "$repo_dir" 2>/dev/null || true)
+    [[ -n $canonical ]] || continue
+    [[ -n ${seen_canonical_paths[$canonical]:-} ]] && continue
+    seen_canonical_paths["$canonical"]=1
+
     repo=${repo_dir##*/}
+    [[ -n ${REPO_PATHS[$repo]:-} ]] || REPO_PATHS["$repo"]=$repo_dir
+
     session=$(session_name_for_repo "$repo")
     claimed_sessions["$session"]=1
 
@@ -419,12 +500,12 @@ build_level1() {
       label="$repo (new)"
     fi
 
-    append_level1_entry repo "$repo" "$label"
+    append_level1_entry repo "$repo" "$label" "$repo_dir"
   done
 
   for live in "${!ACTIVE_SESSIONS[@]}"; do
     [[ -n ${claimed_sessions[$live]:-} ]] && continue
-    append_level1_entry session "$live" "$live"
+    append_level1_entry session "$live" "$live" ""
   done
 
   sort_level1_entries
@@ -453,11 +534,12 @@ select_level1_entry() {
 
 select_worktree() {
   local repo=$1
+  local repo_path=${2:-}
   local session index name path label window_id result
   local -a response=()
 
   session=$(session_name_for_repo "$repo")
-  load_worktrees "$repo" || { error "Could not inspect worktrees for $repo"; return 1; }
+  load_worktrees "$repo" "$repo_path" || { error "Could not inspect worktrees for $repo"; return 1; }
   load_tmux_window_snapshot
 
   if ((${#WORKTREE_NAMES[@]} == 0)); then
@@ -490,7 +572,7 @@ select_worktree() {
 
 main() {
   local query=
-  local index repo session primary_name primary_path
+  local index repo repo_path session primary_name primary_path
 
   [[ -d $PROJECTS_DIR ]] || { error "Projects directory not found: $PROJECTS_DIR"; return 1; }
   load_session_name_overrides
@@ -509,11 +591,12 @@ main() {
 
     index=$SELECTED_INDEX
     repo=${LEVEL1_VALUES[$index]}
+    repo_path=${LEVEL1_PATHS[$index]}
     session=$(session_name_for_repo "$repo")
 
     if [[ $SELECTED_KEY == tab ]]; then
       [[ ${LEVEL1_KINDS[$index]} == repo ]] || continue
-      select_worktree "$repo" || continue
+      select_worktree "$repo" "$repo_path" || continue
       return
     fi
 
@@ -527,8 +610,8 @@ main() {
       return
     fi
 
-    primary_name=$(default_branch_window_name "$repo") || { error "Could not determine the primary checkout for $repo"; return 1; }
-    primary_path=$(realpath -e -- "$PROJECTS_DIR/$repo") || { error "Primary checkout no longer exists for $repo"; return 1; }
+    primary_name=$(default_branch_window_name "$repo" "$repo_path") || { error "Could not determine the primary checkout for $repo"; return 1; }
+    primary_path=$(realpath -e -- "$repo_path") || { error "Primary checkout no longer exists for $repo"; return 1; }
     switch_to_worktree "$repo" "$primary_name" "$primary_path"
     return
   done

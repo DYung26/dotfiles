@@ -263,3 +263,6 @@ export PATH=/home/dyung/.opencode/bin:$PATH
 
 # Prefer Arch, then laptop, then VPS for EchoProfile when this primary device is unavailable.
 export ECHOPROFILE_AUTO_FALLBACK=true
+
+# Vite+ bin (https://viteplus.dev)
+. "/home/dyung/.config/vite-plus/env"

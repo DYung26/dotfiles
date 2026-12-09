@@ -13,3 +13,10 @@ export PATH="$PATH:$HOME/go/bin"
 
 # Added by Antigravity CLI installer
 export PATH="/home/dyung/.local/bin:$PATH"
+
+# >>> railway initialize >>>
+export PATH='/home/dyung/.local/bin':"$PATH"
+# <<< railway initialize <<<
+
+# Vite+ bin (https://viteplus.dev)
+. "/home/dyung/.config/vite-plus/env"

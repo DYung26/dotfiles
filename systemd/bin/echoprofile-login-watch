@@ -2,13 +2,37 @@
 set -Eeuo pipefail
 health_url="${ECHOPROFILE_HEALTH_URL:?ECHOPROFILE_HEALTH_URL is required}"
 cli="$HOME/.local/bin/echoprofile"
+setup_browser="${ECHOPROFILE_SETUP_BROWSER:-0}"
+retry_delay=10
 display_env=()
 if [[ -n "${ECHOPROFILE_DISPLAY:-}" ]]; then display_env+=("DISPLAY=$ECHOPROFILE_DISPLAY"); fi
 if [[ -n "${ECHOPROFILE_WAYLAND_DISPLAY:-}" ]]; then display_env+=("WAYLAND_DISPLAY=$ECHOPROFILE_WAYLAND_DISPLAY"); fi
 log() { printf '[%s] %s\n' "$(date --iso-8601=seconds)" "$*"; }
 while true; do
   if ! curl --fail --silent "$health_url" >/dev/null 2>&1; then sleep 5; continue; fi
-  if env "${display_env[@]}" "$cli" persistent-status 2>/dev/null | grep -q '^open$'; then sleep 15; continue; fi
+  if env "${display_env[@]}" "$cli" persistent-status 2>/dev/null | grep -q '^open$'; then
+    retry_delay=10
+    sleep 15
+    continue
+  fi
+  if [[ "$setup_browser" == "1" ]]; then
+    log 'Checking the pinned Playwright browser before login.'
+    if ! env "${display_env[@]}" "$cli" setup-browser; then
+      log 'Browser setup failed; not launching a browser. Retrying in 300 seconds.'
+      sleep 300
+      continue
+    fi
+  fi
   log 'Persistent browser is not open; requesting login.'
-  if env "${display_env[@]}" "$cli" login; then log 'Login request completed.'; else log 'Login failed; retrying in 10 seconds.'; sleep 10; fi
+  if env "${display_env[@]}" "$cli" login; then
+    retry_delay=10
+    log 'Login request completed.'
+  else
+    log "Login failed; retrying in ${retry_delay} seconds."
+    sleep "$retry_delay"
+    if (( retry_delay < 300 )); then
+      retry_delay=$((retry_delay * 2))
+      (( retry_delay > 300 )) && retry_delay=300
+    fi
+  fi
 done

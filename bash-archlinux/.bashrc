@@ -7,8 +7,20 @@ if [ -f /usr/share/git/completion/git-prompt.sh ]; then
     . /usr/share/git/completion/git-prompt.sh
 fi
 
-# If not running interactively, don't do anything
-[[ $- != *i* ]] && return
+# Resolve Vite+ from XDG_CONFIG_HOME, falling back to ~/.config.
+__load_vite_plus() {
+    local config_home="${XDG_CONFIG_HOME:-$HOME/.config}"
+    if [[ -f "$config_home/vite-plus/env" ]]; then
+        . "$config_home/vite-plus/env"
+    fi
+}
+
+# Non-interactive login shells still need the Vite+ environment.
+if [[ $- != *i* ]]; then
+    __load_vite_plus
+    unset -f __load_vite_plus
+    return
+fi
 
 alias ls='ls --color=auto'
 alias grep='grep --color=auto'
@@ -159,6 +171,10 @@ else
     # export PATH="$PATH:/usr/bin"
     :
 fi
+
+# Load Vite+ after NVM so its managed Node shims take precedence.
+__load_vite_plus
+unset -f __load_vite_plus
 
 # Git prompt settings
 GIT_PS1_SHOWDIRTYSTATE=1

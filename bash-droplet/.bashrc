@@ -128,10 +128,16 @@ if command -v gpg-connect-agent >/dev/null 2>&1; then
   [[ -n "$GPG_TTY" ]] && gpg-connect-agent updatestartuptty /bye >/dev/null 2>&1 || true
 fi
 
-# Load local Dokploy credentials into every interactive Bash session.
-# The source file lives in the dotfiles repo but is ignored by Git and Syncthing.
+# Load local Dokploy credentials without overriding values already set by the caller.
 if [[ -r "$HOME/.config/dokploy/.env" ]]; then
+    _dokploy_url_was_set=${DOKPLOY_URL+x}
+    _dokploy_url=${DOKPLOY_URL-}
+    _dokploy_api_key_was_set=${DOKPLOY_API_KEY+x}
+    _dokploy_api_key=${DOKPLOY_API_KEY-}
     set -a
     . "$HOME/.config/dokploy/.env"
     set +a
+    [[ -n "$_dokploy_url_was_set" ]] && DOKPLOY_URL=$_dokploy_url
+    [[ -n "$_dokploy_api_key_was_set" ]] && DOKPLOY_API_KEY=$_dokploy_api_key
+    unset _dokploy_url_was_set _dokploy_url _dokploy_api_key_was_set _dokploy_api_key
 fi

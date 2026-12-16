@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Level 1 lists repositories and standalone sessions. Enter switches to a
-# session (creating a repo session on its primary checkout when needed); Tab
-# opens that repo's registered worktrees. Esc returns to level 1 with query kept.
+# Level 1 lists multi-repo project roots, repositories, and standalone sessions.
+# Enter opens a project shell or switches to a repo session; Tab opens a repo's
+# registered worktrees. Esc returns to level 1 with query kept.
 # Windows are identified by canonical checkout path. Grove aliases under
 # <repo>.wt retain their names; other worktrees use branch names. Unregistered
 # and prunable worktrees are excluded. session-names.conf overrides repo sessions.
@@ -64,6 +64,14 @@ load_session_name_overrides() {
 session_name_for_repo() {
   local repo=$1
   printf '%s\n' "${SESSION_NAME_OVERRIDES[$repo]:-$repo}"
+}
+
+project_session_name() {
+  local project_path=$1
+  local path_hash
+
+  path_hash=$(printf '%s' "$project_path" | git hash-object --stdin) || return 1
+  printf 'project-%s\n' "$path_hash"
 }
 
 resolve_repo_path() {
@@ -338,6 +346,27 @@ switch_to_window() {
   tmux switch-client -t "$session"
 }
 
+switch_to_project() {
+  local project=$1
+  local path=$2
+  local session
+
+  [[ -d $path ]] || { error "Project directory no longer exists: $path"; return 1; }
+  path=$(realpath -e -- "$path") || { error "Could not resolve project directory: $path"; return 1; }
+  session=$(project_session_name "$path") || { error "Could not identify project session: $project"; return 1; }
+
+  if ! tmux has-session -t "=$session" 2>/dev/null; then
+    tmux new-session -d -s "$session" -c "$path" || {
+      if ! tmux has-session -t "=$session" 2>/dev/null; then
+        error "Could not create project session for $project"
+        return 1
+      fi
+    }
+  fi
+
+  tmux switch-client -t "=$session"
+}
+
 switch_to_worktree() {
   local repo=$1
   local name=$2
@@ -409,8 +438,8 @@ sort_level1_entries() {
 
   mapfile -t entries < <(
     for index in "${!LEVEL1_LABELS[@]}"; do
-      printf '%s\037%s\n' "${LEVEL1_LABELS[$index]}" "$index"
-    done | sort -t $'\037' -k1,1
+      printf '%s\037%s\n' "${LEVEL1_LABELS[$index]% (new)}" "$index"
+    done | LC_ALL=C sort -t $'\037' -k1,1
   )
 
   for entry in "${entries[@]}"; do
@@ -437,9 +466,10 @@ load_active_sessions() {
 }
 
 build_level1() {
-  local repo_dir repo project canonical session live label display_name
+  local repo_dir repo project project_dir canonical canonical_project session live label display_name
   local -A claimed_sessions=()
   local -A seen_canonical_paths=()
+  local -A seen_project_paths=()
 
   load_active_sessions
   LEVEL1_KINDS=()
@@ -448,8 +478,8 @@ build_level1() {
   LEVEL1_PATHS=()
   REPO_PATHS=()
 
-  # Discover multi-repo project workspaces first so canonical repos/ entries
-  # take precedence over any legacy flat symlinks in $PROJECTS_DIR.
+  # Discover multi-repo project roots and repos first so canonical repos/
+  # entries take precedence over any legacy flat symlinks in $PROJECTS_DIR.
   for repo_dir in "$PROJECTS_DIR"/*/repos/*/; do
     [[ -d $repo_dir ]] || continue
     repo_dir=${repo_dir%/}
@@ -461,9 +491,22 @@ build_level1() {
     seen_canonical_paths["$canonical"]=1
 
     repo=${repo_dir##*/}
-    project=${repo_dir%/repos/*}
-    project=${project##*/}
+    project_dir=${repo_dir%/repos/*}
+    project=${project_dir##*/}
     REPO_PATHS["$repo"]=$repo_dir
+
+    canonical_project=$(realpath -e -- "$project_dir" 2>/dev/null || true)
+    if [[ -n $canonical_project && -z ${seen_project_paths[$canonical_project]:-} ]]; then
+      seen_project_paths["$canonical_project"]=1
+      session=$(project_session_name "$canonical_project") || { error "Could not identify project session: $project"; return 1; }
+      claimed_sessions["$session"]=1
+      if [[ -n ${ACTIVE_SESSIONS[$session]:-} ]]; then
+        label=$project
+      else
+        label="$project (new)"
+      fi
+      append_level1_entry project "$project" "$label" "$canonical_project"
+    fi
 
     session=$(session_name_for_repo "$repo")
     claimed_sessions["$session"]=1
@@ -597,6 +640,11 @@ main() {
     if [[ $SELECTED_KEY == tab ]]; then
       [[ ${LEVEL1_KINDS[$index]} == repo ]] || continue
       select_worktree "$repo" "$repo_path" || continue
+      return
+    fi
+
+    if [[ ${LEVEL1_KINDS[$index]} == project ]]; then
+      switch_to_project "$repo" "$repo_path"
       return
     fi
 

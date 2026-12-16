@@ -54,14 +54,17 @@ is_protected_container() {
   local image service
   IFS='|' read -r _ image service <<< "$metadata"
 
+  # Keep databases and infrastructure/control-plane workloads protected.
+  # Application containers (MetaMCP, Notify, pgAdmin, Multica, Assessly)
+  # may be restarted when explicitly listed in the device allowlist.
   case "$name" in
-    metamcp|metamcp-*|workspace-mcp|notify|pgadmin*|multica-*|mcp|mcp-*|cloudflared|cloudflared-*|playwright-mcp*|echoprofile*|*-postgres*|*-mysql*|*-mariadb*|*-redis*|*-mongo*)
+    metamcp-pg|metamcp-postgres*|workspace-mcp|mcp|mcp-*|cloudflared|cloudflared-*|playwright-mcp*|echoprofile*|*-postgres*|*-mysql*|*-mariadb*|*-redis*|*-mongo*)
       return 0
       ;;
   esac
 
   case "${service,,} ${image,,}" in
-    *postgres*|*mysql*|*mariadb*|*redis*|*mongo*|*metamcp*|*workspace-mcp*|*mcp-server*|*mcp-shell*|*cloudflared*|*playwright-mcp*|*echoprofile*|*pgadmin*)
+    *postgres*|*mysql*|*mariadb*|*redis*|*mongo*|*workspace-mcp*|*mcp-server*|*mcp-shell*|*cloudflared*|*playwright-mcp*|*echoprofile*)
       return 0
       ;;
   esac

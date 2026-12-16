@@ -83,6 +83,9 @@ git -C "$projects_dir/acme/repos/nested-api" worktree add -b feat/api-wt "$proje
 
 init_repo "$projects_dir/acme/repos/nested-web"
 mkdir -p "$projects_dir/acme/repos/nested-web.wt"
+
+# A repo can share its basename with the project; their sessions must not collide.
+init_repo "$projects_dir/acme/repos/acme"
 git -C "$projects_dir/acme/repos/nested-web" worktree add -b feat/web-wt "$projects_dir/acme/repos/nested-web.wt/web-alias" >/dev/null 2>&1
 
 # 4. Legacy flat symlink pointing to a nested repo (must deduplicate and prefer repos/ entry)
@@ -104,11 +107,12 @@ build_level1
 
 # Verify exact level 1 entries (sorted by label):
 #   0: acme (new)            (project root, inactive)
-#   1: acme/nested-api       (repo, active via session-names.conf override `custom-api-session`)
-#   2: acme/nested-web (new) (repo, inactive)
-#   3: flat-repo             (repo, active)
-#   4: standalone            (session, unclaimed active tmux session)
-assert_eq "5" "${#LEVEL1_KINDS[@]}" "level1 entry count (project root + repos + standalone)"
+#   1: acme/acme (new)      (repo, same basename as project)
+#   2: acme/nested-api       (repo, active via session-names.conf override `custom-api-session`)
+#   3: acme/nested-web (new) (repo, inactive)
+#   4: flat-repo             (repo, active)
+#   5: standalone            (session, unclaimed active tmux session)
+assert_eq "6" "${#LEVEL1_KINDS[@]}" "level1 entry count (project root + repos + standalone)"
 
 assert_eq "project" "${LEVEL1_KINDS[0]}" "entry 0 kind"
 assert_eq "acme" "${LEVEL1_VALUES[0]}" "entry 0 project value"
@@ -116,38 +120,47 @@ assert_eq "acme (new)" "${LEVEL1_LABELS[0]}" "entry 0 project label"
 assert_eq "$projects_dir/acme" "${LEVEL1_PATHS[0]}" "entry 0 project root path"
 
 assert_eq "repo" "${LEVEL1_KINDS[1]}" "entry 1 kind"
-assert_eq "nested-api" "${LEVEL1_VALUES[1]}" "entry 1 repo value"
-assert_eq "acme/nested-api" "${LEVEL1_LABELS[1]}" "entry 1 label"
-assert_eq "$projects_dir/acme/repos/nested-api" "${LEVEL1_PATHS[1]}" "entry 1 canonical repos/ path"
+assert_eq "acme" "${LEVEL1_VALUES[1]}" "entry 1 repo value"
+assert_eq "acme/acme (new)" "${LEVEL1_LABELS[1]}" "entry 1 label"
+assert_eq "$projects_dir/acme/repos/acme" "${LEVEL1_PATHS[1]}" "entry 1 canonical repos/ path"
 
 assert_eq "repo" "${LEVEL1_KINDS[2]}" "entry 2 kind"
-assert_eq "nested-web" "${LEVEL1_VALUES[2]}" "entry 2 repo value"
-assert_eq "acme/nested-web (new)" "${LEVEL1_LABELS[2]}" "entry 2 label"
-assert_eq "$projects_dir/acme/repos/nested-web" "${LEVEL1_PATHS[2]}" "entry 2 canonical repos/ path"
+assert_eq "nested-api" "${LEVEL1_VALUES[2]}" "entry 2 repo value"
+assert_eq "acme/nested-api" "${LEVEL1_LABELS[2]}" "entry 2 label"
+assert_eq "$projects_dir/acme/repos/nested-api" "${LEVEL1_PATHS[2]}" "entry 2 canonical repos/ path"
 
 assert_eq "repo" "${LEVEL1_KINDS[3]}" "entry 3 kind"
-assert_eq "flat-repo" "${LEVEL1_VALUES[3]}" "entry 3 repo value"
-assert_eq "flat-repo" "${LEVEL1_LABELS[3]}" "entry 3 label"
-assert_eq "$projects_dir/flat-repo" "${LEVEL1_PATHS[3]}" "entry 3 flat path"
+assert_eq "nested-web" "${LEVEL1_VALUES[3]}" "entry 3 repo value"
+assert_eq "acme/nested-web (new)" "${LEVEL1_LABELS[3]}" "entry 3 label"
+assert_eq "$projects_dir/acme/repos/nested-web" "${LEVEL1_PATHS[3]}" "entry 3 canonical repos/ path"
 
-assert_eq "session" "${LEVEL1_KINDS[4]}" "entry 4 kind"
-assert_eq "standalone" "${LEVEL1_VALUES[4]}" "entry 4 value"
-assert_eq "standalone" "${LEVEL1_LABELS[4]}" "entry 4 label"
-assert_eq "" "${LEVEL1_PATHS[4]}" "entry 4 empty path"
+assert_eq "repo" "${LEVEL1_KINDS[4]}" "entry 4 kind"
+assert_eq "flat-repo" "${LEVEL1_VALUES[4]}" "entry 4 repo value"
+assert_eq "flat-repo" "${LEVEL1_LABELS[4]}" "entry 4 label"
+assert_eq "$projects_dir/flat-repo" "${LEVEL1_PATHS[4]}" "entry 4 flat path"
+
+assert_eq "session" "${LEVEL1_KINDS[5]}" "entry 5 kind"
+assert_eq "standalone" "${LEVEL1_VALUES[5]}" "entry 5 value"
+assert_eq "standalone" "${LEVEL1_LABELS[5]}" "entry 5 label"
+assert_eq "" "${LEVEL1_PATHS[5]}" "entry 5 empty path"
 
 # Opening a project root creates a shell session rooted at that directory.
+project_session=$(project_session_name "$projects_dir/acme")
+assert_eq "project-${project_session#project-}" "$project_session" "project session namespace"
+[[ $project_session != "$(session_name_for_repo acme)" ]] || fail "project and same-named repo sessions must be distinct"
 switch_to_project acme "$projects_dir/acme"
-assert_eq "new-session -d -s acme -c $projects_dir/acme" "$(sed -n '1p' "$TMUX_SWITCHER_TEST_LOG")" "project session creation"
-assert_eq "switch-client -t =acme" "$(sed -n '2p' "$TMUX_SWITCHER_TEST_LOG")" "project session switch"
+assert_eq "new-session -d -s $project_session -c $projects_dir/acme" "$(sed -n '1p' "$TMUX_SWITCHER_TEST_LOG")" "project session creation"
+assert_eq "switch-client -t =$project_session" "$(sed -n '2p' "$TMUX_SWITCHER_TEST_LOG")" "project session switch"
 
 # Existing project sessions are reused and shown without the (new) marker.
 : > "$TMUX_SWITCHER_TEST_LOG"
-export FAKE_TMUX_EXTRA_SESSION=acme
-export FAKE_TMUX_ACTIVE_SESSION=acme
+export FAKE_TMUX_EXTRA_SESSION=$project_session
+export FAKE_TMUX_ACTIVE_SESSION=$project_session
 build_level1
 assert_eq "acme" "${LEVEL1_LABELS[0]}" "active project label"
+assert_eq "acme/acme (new)" "${LEVEL1_LABELS[1]}" "same-named repo remains independently inactive"
 switch_to_project acme "$projects_dir/acme"
-assert_eq "switch-client -t =acme" "$(cat "$TMUX_SWITCHER_TEST_LOG")" "existing project session reuse"
+assert_eq "switch-client -t =$project_session" "$(cat "$TMUX_SWITCHER_TEST_LOG")" "existing project session reuse"
 unset FAKE_TMUX_EXTRA_SESSION FAKE_TMUX_ACTIVE_SESSION
 
 # Verify session naming (1 tmux session per git repo + session-names.conf override)

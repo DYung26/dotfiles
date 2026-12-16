@@ -66,6 +66,14 @@ session_name_for_repo() {
   printf '%s\n' "${SESSION_NAME_OVERRIDES[$repo]:-$repo}"
 }
 
+project_session_name() {
+  local project_path=$1
+  local path_hash
+
+  path_hash=$(printf '%s' "$project_path" | git hash-object --stdin) || return 1
+  printf 'project-%s\n' "$path_hash"
+}
+
 resolve_repo_path() {
   local repo=$1
   local candidate
@@ -341,20 +349,22 @@ switch_to_window() {
 switch_to_project() {
   local project=$1
   local path=$2
+  local session
 
   [[ -d $path ]] || { error "Project directory no longer exists: $path"; return 1; }
   path=$(realpath -e -- "$path") || { error "Could not resolve project directory: $path"; return 1; }
+  session=$(project_session_name "$path") || { error "Could not identify project session: $project"; return 1; }
 
-  if ! tmux has-session -t "=$project" 2>/dev/null; then
-    tmux new-session -d -s "$project" -c "$path" || {
-      if ! tmux has-session -t "=$project" 2>/dev/null; then
-        error "Could not create tmux session $project"
+  if ! tmux has-session -t "=$session" 2>/dev/null; then
+    tmux new-session -d -s "$session" -c "$path" || {
+      if ! tmux has-session -t "=$session" 2>/dev/null; then
+        error "Could not create project session for $project"
         return 1
       fi
     }
   fi
 
-  tmux switch-client -t "=$project"
+  tmux switch-client -t "=$session"
 }
 
 switch_to_worktree() {
@@ -488,7 +498,7 @@ build_level1() {
     canonical_project=$(realpath -e -- "$project_dir" 2>/dev/null || true)
     if [[ -n $canonical_project && -z ${seen_project_paths[$canonical_project]:-} ]]; then
       seen_project_paths["$canonical_project"]=1
-      session=$project
+      session=$(project_session_name "$canonical_project") || { error "Could not identify project session: $project"; return 1; }
       claimed_sessions["$session"]=1
       if [[ -n ${ACTIVE_SESSIONS[$session]:-} ]]; then
         label=$project

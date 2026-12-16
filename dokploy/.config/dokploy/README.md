@@ -12,13 +12,8 @@ chmod 600 dokploy/.config/dokploy/.env
 stow --restow --no-folding --target="$HOME" dokploy
 ```
 
+The `bash-droplet` Stow package loads `~/.config/dokploy/.env` and exports its variables in every interactive Bash session. This means `dokploy` commands work from any directory; no `cd` is required. Open a new shell (or run `source ~/.bashrc`) after first setting up the file.
+
 Do not commit or sync `.env`.
 
-Run the CLI from `~/.config/dokploy` so it loads the stowed `.env` file:
-
-```sh
-cd ~/.config/dokploy
-dokploy project all
-```
-
-The CLI's generated `config.json` is application-owned state in the CLI installation directory. It is not managed by this package; use the local `.env` as the credential source of truth.
+The CLI's generated `config.json` is application-owned state in the CLI installation directory. It is not managed by this package; the local `.env` remains the credential source of truth.

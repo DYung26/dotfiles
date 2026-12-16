@@ -127,3 +127,11 @@ if command -v gpg-connect-agent >/dev/null 2>&1; then
   export GPG_TTY="$(tty 2>/dev/null || true)"
   [[ -n "$GPG_TTY" ]] && gpg-connect-agent updatestartuptty /bye >/dev/null 2>&1 || true
 fi
+
+# Load local Dokploy credentials into every interactive Bash session.
+# The source file lives in the dotfiles repo but is ignored by Git and Syncthing.
+if [[ -r "$HOME/.config/dokploy/.env" ]]; then
+    set -a
+    . "$HOME/.config/dokploy/.env"
+    set +a
+fi

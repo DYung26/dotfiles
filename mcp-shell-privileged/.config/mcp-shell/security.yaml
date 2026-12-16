@@ -75,6 +75,38 @@ security:
     - which
     - chmod
     - cd
+    - cut
+    - date
+    - df
+    - echo
+    - env
+    - free
+    - id
+    - ip
+    - journalctl
+    - kill
+    - loginctl
+    - lsof
+    - lsblk
+    - mount
+    - pgrep
+    - pkill
+    - printenv
+    - printf
+    - ps
+    - pwd
+    - readlink
+    - ss
+    - systemctl
+    - tailscale
+    - tee
+    - timeout
+    - top
+    - tr
+    - uname
+    - uptime
+    - watch
+    - whoami
     - multica
 
   # Credential/identity paths - never reachable regardless of which command

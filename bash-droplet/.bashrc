@@ -134,10 +134,16 @@ if [[ -r "$HOME/.config/dokploy/.env" ]]; then
     _dokploy_url=${DOKPLOY_URL-}
     _dokploy_api_key_was_set=${DOKPLOY_API_KEY+x}
     _dokploy_api_key=${DOKPLOY_API_KEY-}
-    set -a
+    _dokploy_restore_allexport=0
+    if [[ $- != *a* ]]; then
+        _dokploy_restore_allexport=1
+        set -a
+    fi
     . "$HOME/.config/dokploy/.env"
-    set +a
+    if (( _dokploy_restore_allexport )); then
+        set +a
+    fi
     [[ -n "$_dokploy_url_was_set" ]] && DOKPLOY_URL=$_dokploy_url
     [[ -n "$_dokploy_api_key_was_set" ]] && DOKPLOY_API_KEY=$_dokploy_api_key
-    unset _dokploy_url_was_set _dokploy_url _dokploy_api_key_was_set _dokploy_api_key
+    unset _dokploy_url_was_set _dokploy_url _dokploy_api_key_was_set _dokploy_api_key _dokploy_restore_allexport
 fi

@@ -1,0 +1,758 @@
+#!/usr/bin/env python3
+from __future__ import annotations
+
+import argparse
+import fcntl
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import uuid
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import NotRequired, TypedDict, cast
+
+TOKEN_FILES = ("antigravity-oauth-token", "antigravity-oauth-token-unified")
+ALIAS_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._@+-]*$")
+ACCOUNTS_DIRECTORY = "accounts"
+ARCHIVE_DIRECTORY = "archive"
+REGISTRY_FILENAME = "registry.json"
+REGISTRY_LOCK_FILENAME = ".registry.lock"
+REGISTRY_TEMP_PREFIX = ".registry."
+REGISTRY_VERSION = 1
+ACCOUNT_ID_TYPE = "local_uuid"
+PRIVATE_DIRECTORY_MODE = 0o700
+PRIVATE_FILE_MODE = 0o600
+RESERVED_NAMES = {"default", ACCOUNTS_DIRECTORY, ARCHIVE_DIRECTORY, REGISTRY_FILENAME}
+
+
+class AccountRecord(TypedDict):
+    account_id: str
+    account_id_type: str
+    email: str | None
+    primary_alias: str | None
+    aliases: list[str]
+    created_at: str
+    updated_at: str
+    previous_emails: NotRequired[list[str]]
+    quarantined_profiles: NotRequired[list[dict[str, str]]]
+    archived_profile: NotRequired[str]
+    retired_at: NotRequired[str]
+
+
+class Registry(TypedDict):
+    version: int
+    aliases: dict[str, str]
+    accounts: dict[str, AccountRecord]
+
+
+class ProfileDetails(TypedDict):
+    alias: str
+    account_id: str
+    account_id_type: str
+    email: str | None
+    primary_alias: str | None
+    aliases: list[str]
+    profile_dir: str
+    cli_dir: str
+    config_dir: str
+    authenticated: bool
+
+
+def timestamp() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def validate_alias(alias: str) -> str:
+    if not ALIAS_PATTERN.fullmatch(alias) or alias in RESERVED_NAMES:
+        raise ValueError(f"invalid account alias {alias!r}")
+    return alias
+
+
+def profile_path(root: Path, account_id: str) -> Path:
+    try:
+        normalized = str(uuid.UUID(account_id))
+    except (TypeError, ValueError, AttributeError) as error:
+        raise ValueError(f"invalid account ID in registry: {account_id!r}") from error
+    if normalized != account_id:
+        raise ValueError(f"account ID is not in canonical UUID form: {account_id!r}")
+    accounts_root = root / ACCOUNTS_DIRECTORY
+    if accounts_root.is_symlink():
+        raise ValueError(f"refusing symlinked canonical accounts directory: {accounts_root}")
+    profile = accounts_root / normalized
+    if profile.is_symlink():
+        raise ValueError(f"refusing symlinked canonical account profile: {profile}")
+    return profile
+
+
+def token_email(profile: Path) -> str | None:
+    emails: set[str] = set()
+    for name in TOKEN_FILES:
+        path = profile / "antigravity-cli" / name
+        if not path.is_file():
+            continue
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as error:
+            raise ValueError(f"cannot read account identity from {path}: {error}") from error
+        email = data.get("id_token_email") if isinstance(data, dict) else None
+        if isinstance(email, str) and email.strip():
+            emails.add(email.strip().casefold())
+    if len(emails) > 1:
+        raise ValueError(f"conflicting authenticated emails in profile {profile}")
+    return next(iter(emails), None)
+
+
+def is_authenticated(profile: Path) -> bool:
+    for name in TOKEN_FILES:
+        token = profile / "antigravity-cli" / name
+        try:
+            if token.is_file() and token.stat().st_size > 0:
+                return True
+        except OSError:
+            continue
+    return False
+
+
+def new_registry() -> Registry:
+    return {"version": REGISTRY_VERSION, "aliases": {}, "accounts": {}}
+
+
+def load_registry(root: Path) -> Registry:
+    path = root / REGISTRY_FILENAME
+    if not path.exists():
+        return new_registry()
+    if path.is_symlink():
+        raise ValueError(f"refusing to follow symlinked account registry: {path}")
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as error:
+        raise ValueError(f"cannot read account registry {path}: {error}") from error
+    if not isinstance(data, dict) or data.get("version") != REGISTRY_VERSION:
+        raise ValueError(f"unsupported or invalid account registry: {path}")
+    aliases = data.get("aliases")
+    accounts = data.get("accounts")
+    if not isinstance(aliases, dict) or not isinstance(accounts, dict):
+        raise ValueError(f"invalid account registry structure: {path}")
+    if any(not isinstance(alias, str) or not isinstance(account_id, str) for alias, account_id in aliases.items()):
+        raise ValueError(f"invalid alias mapping in account registry: {path}")
+    if any(not isinstance(account_id, str) or not isinstance(record, dict) for account_id, record in accounts.items()):
+        raise ValueError(f"invalid account records in account registry: {path}")
+    for account_id, raw_record in accounts.items():
+        profile_path(root, account_id)
+        record_aliases = raw_record.get("aliases")
+        if (
+            raw_record.get("account_id") != account_id
+            or raw_record.get("account_id_type") != ACCOUNT_ID_TYPE
+            or not isinstance(record_aliases, list)
+            or any(not isinstance(alias, str) for alias in record_aliases)
+            or raw_record.get("primary_alias") not in (None, *record_aliases)
+            or (raw_record.get("email") is not None and not isinstance(raw_record.get("email"), str))
+        ):
+            raise ValueError(f"invalid account metadata for {account_id} in {path}")
+        if any(aliases.get(alias) != account_id for alias in record_aliases):
+            raise ValueError(f"inconsistent alias list for account ID {account_id} in {path}")
+    for alias, account_id in aliases.items():
+        validate_alias(alias)
+        if account_id not in accounts or alias not in accounts[account_id]["aliases"]:
+            raise ValueError(f"alias mapping {alias!r} references an unknown or inconsistent account in {path}")
+    return cast(Registry, data)
+
+
+def save_registry(root: Path, registry: Registry) -> None:
+    root.mkdir(parents=True, exist_ok=True, mode=PRIVATE_DIRECTORY_MODE)
+    os.chmod(root, PRIVATE_DIRECTORY_MODE)
+    path = root / REGISTRY_FILENAME
+    if path.is_symlink():
+        raise ValueError(f"refusing to replace symlinked account registry: {path}")
+    fd, temporary = tempfile.mkstemp(prefix=REGISTRY_TEMP_PREFIX, suffix=".tmp", dir=root)
+    try:
+        os.fchmod(fd, PRIVATE_FILE_MODE)
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            json.dump(registry, stream, indent=2, sort_keys=True)
+            stream.write("\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+        os.chmod(path, PRIVATE_FILE_MODE)
+        directory_fd = os.open(root, os.O_RDONLY)
+        try:
+            os.fsync(directory_fd)
+        finally:
+            os.close(directory_fd)
+    except BaseException:
+        try:
+            os.unlink(temporary)
+        except FileNotFoundError:
+            pass
+        raise
+
+
+@contextmanager
+def registry_lock(root: Path):
+    root.mkdir(parents=True, exist_ok=True, mode=PRIVATE_DIRECTORY_MODE)
+    os.chmod(root, PRIVATE_DIRECTORY_MODE)
+    lock_path = root / REGISTRY_LOCK_FILENAME
+    if lock_path.is_symlink():
+        raise ValueError(f"refusing symlinked account registry lock: {lock_path}")
+    descriptor = os.open(lock_path, os.O_CREAT | os.O_RDWR, PRIVATE_FILE_MODE)
+    os.chmod(lock_path, PRIVATE_FILE_MODE)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX)
+        yield
+    finally:
+        fcntl.flock(descriptor, fcntl.LOCK_UN)
+        os.close(descriptor)
+
+
+def account_record(registry: Registry, account_id: str) -> AccountRecord:
+    record = registry["accounts"].get(account_id)
+    if record is None:
+        raise ValueError(f"account ID {account_id} is missing from the registry")
+    return record
+
+
+def add_alias(registry: Registry, alias: str, account_id: str) -> None:
+    existing = registry["aliases"].get(alias)
+    if existing and existing != account_id:
+        raise ValueError(f"alias {alias!r} already belongs to account ID {existing}")
+    record = account_record(registry, account_id)
+    aliases = record["aliases"]
+    if alias not in aliases:
+        aliases.append(alias)
+        aliases.sort()
+    registry["aliases"][alias] = account_id
+    record["updated_at"] = timestamp()
+
+
+def create_account(registry: Registry, alias: str, email: str | None) -> str:
+    account_id = str(uuid.uuid4())
+    registry["accounts"][account_id] = {
+        "account_id": account_id,
+        "account_id_type": ACCOUNT_ID_TYPE,
+        "email": email,
+        "primary_alias": alias,
+        "aliases": [alias],
+        "created_at": timestamp(),
+        "updated_at": timestamp(),
+    }
+    registry["aliases"][alias] = account_id
+    return account_id
+
+
+def matching_account_ids(registry: Registry, email: str | None) -> list[str]:
+    if not email:
+        return []
+    return [
+        account_id
+        for account_id, record in registry["accounts"].items()
+        if record.get("aliases") and not record.get("retired_at") and str(record.get("email") or "").casefold() == email
+    ]
+
+
+def secure_profile(profile: Path) -> None:
+    if profile.is_symlink():
+        raise ValueError(f"refusing symlinked canonical account profile: {profile}")
+    profile.parent.mkdir(parents=True, exist_ok=True, mode=PRIVATE_DIRECTORY_MODE)
+    os.chmod(profile.parent, PRIVATE_DIRECTORY_MODE)
+    profile.mkdir(parents=True, exist_ok=True, mode=PRIVATE_DIRECTORY_MODE)
+    os.chmod(profile, PRIVATE_DIRECTORY_MODE)
+    for name in ("antigravity-cli", "config"):
+        directory = profile / name
+        if directory.is_dir():
+            os.chmod(directory, PRIVATE_DIRECTORY_MODE)
+
+
+def archive_directory(root: Path) -> Path:
+    archive = root / ARCHIVE_DIRECTORY
+    if archive.is_symlink():
+        raise ValueError(f"refusing symlinked account archive directory: {archive}")
+    archive.mkdir(parents=True, exist_ok=True, mode=PRIVATE_DIRECTORY_MODE)
+    os.chmod(archive, PRIVATE_DIRECTORY_MODE)
+    return archive
+
+
+def ensure_alias_link(root: Path, alias: str, account_id: str) -> None:
+    path = root / alias
+    target = profile_path(root, account_id)
+    secure_profile(target)
+    if path.is_symlink():
+        if path.resolve() == target.resolve():
+            return
+        raise ValueError(f"alias path {path} points to a different profile; refusing to replace it")
+    if path.exists():
+        raise ValueError(f"alias path {path} is not a compatibility symlink; refusing to replace it")
+    path.symlink_to(Path(ACCOUNTS_DIRECTORY) / account_id, target_is_directory=True)
+
+
+def profile_details(root: Path, alias: str, account_id: str, record: AccountRecord) -> ProfileDetails:
+    profile = profile_path(root, account_id)
+    cli_dir = profile / "antigravity-cli"
+    return {
+        "alias": alias,
+        "account_id": account_id,
+        "account_id_type": ACCOUNT_ID_TYPE,
+        "email": record.get("email"),
+        "primary_alias": record.get("primary_alias"),
+        "aliases": sorted(record.get("aliases", [])),
+        "profile_dir": str(profile),
+        "cli_dir": str(cli_dir),
+        "config_dir": str(profile / "config"),
+        "authenticated": is_authenticated(profile),
+    }
+
+
+def ensure_account(root: Path, alias: str) -> ProfileDetails:
+    validate_alias(alias)
+    root.mkdir(parents=True, exist_ok=True, mode=PRIVATE_DIRECTORY_MODE)
+    with registry_lock(root):
+        registry = load_registry(root)
+        account_id = registry["aliases"].get(alias)
+        legacy_path = root / alias
+        if account_id:
+            record = account_record(registry, account_id)
+            profile = profile_path(root, account_id)
+            if not profile.exists() and legacy_path.is_dir() and not legacy_path.is_symlink():
+                profile.parent.mkdir(parents=True, exist_ok=True, mode=PRIVATE_DIRECTORY_MODE)
+                legacy_path.rename(profile)
+            secure_profile(profile)
+            email = token_email(profile)
+            other_matches = [candidate for candidate in matching_account_ids(registry, email) if candidate != account_id]
+            if other_matches:
+                raise ValueError(
+                    f"authenticated email for alias {alias!r} is already registered to account ID "
+                    f"{other_matches[0]}; use --rename <current-primary-alias> {alias} --quarantine-existing "
+                "to reassign the alias after preserving its existing profile"
+                )
+            if email:
+                previous = record.get("email")
+                if previous and str(previous).casefold() != email:
+                    emails = record.setdefault("previous_emails", [])
+                    if previous not in emails:
+                        emails.append(previous)
+                record["email"] = email
+                record["updated_at"] = timestamp()
+            if record.get("primary_alias") == alias:
+                ensure_alias_link(root, alias, account_id)
+            elif legacy_path.is_symlink():
+                if legacy_path.resolve() != profile.resolve():
+                    raise ValueError(f"alias path {legacy_path} points to a different profile")
+                legacy_path.unlink()
+            elif legacy_path.exists():
+                raise ValueError(f"non-primary alias path {legacy_path} contains unregistered data")
+            save_registry(root, registry)
+            return profile_details(root, alias, account_id, record)
+
+        if legacy_path.is_symlink():
+            try:
+                target = legacy_path.resolve(strict=True)
+            except OSError as error:
+                raise ValueError(f"legacy alias symlink {legacy_path} is broken") from error
+            accounts_root = (root / ACCOUNTS_DIRECTORY).resolve()
+            if target.parent != accounts_root:
+                raise ValueError(f"legacy alias symlink {legacy_path} does not point into the canonical accounts directory")
+            account_id = str(uuid.UUID(target.name))
+            email = token_email(target)
+            if account_id not in registry["accounts"]:
+                registry["accounts"][account_id] = {
+                    "account_id": account_id,
+                    "account_id_type": ACCOUNT_ID_TYPE,
+                    "email": email,
+                    "primary_alias": alias,
+                    "aliases": [alias],
+                    "created_at": timestamp(),
+                    "updated_at": timestamp(),
+                }
+            else:
+                add_alias(registry, alias, account_id)
+            record = account_record(registry, account_id)
+            if email:
+                other_matches = [item for item in matching_account_ids(registry, email) if item != account_id]
+                if other_matches:
+                    raise ValueError(
+                        f"email {email} already belongs to account ID {other_matches[0]}; "
+                        f"refusing to associate alias {alias!r} with {account_id}"
+                    )
+                previous_email = record.get("email")
+                if previous_email and previous_email != email:
+                    record.setdefault("previous_emails", []).append(previous_email)
+                record["email"] = email
+            if not record.get("primary_alias"):
+                record["primary_alias"] = alias
+            elif record["primary_alias"] != alias:
+                legacy_path.unlink()
+            record["updated_at"] = timestamp()
+            secure_profile(target)
+            save_registry(root, registry)
+            return profile_details(root, alias, account_id, record)
+
+        email = token_email(legacy_path) if legacy_path.is_dir() else None
+        matches = matching_account_ids(registry, email)
+        if len(matches) > 1:
+            raise ValueError(
+                f"email for legacy alias {alias!r} matches multiple account IDs; "
+                "resolve the duplicate profiles explicitly"
+            )
+        if matches:
+            raise ValueError(
+                f"legacy profile for alias {alias!r} authenticates as an existing account "
+                f"({matches[0]}) but also contains local data; refusing to merge it. "
+                "Use --rename OLD_ALIAS NEW_ALIAS --quarantine-existing to preserve the "
+                "old profile separately and attach the alias to the existing account."
+            )
+
+        account_id = create_account(registry, alias, email)
+        profile = profile_path(root, account_id)
+        profile.parent.mkdir(parents=True, exist_ok=True, mode=PRIVATE_DIRECTORY_MODE)
+        save_registry(root, registry)
+        if legacy_path.is_dir() and not legacy_path.is_symlink():
+            if profile.exists():
+                raise ValueError(f"canonical profile path already exists: {profile}")
+            legacy_path.rename(profile)
+        secure_profile(profile)
+        ensure_alias_link(root, alias, account_id)
+        save_registry(root, registry)
+        return profile_details(root, alias, account_id, account_record(registry, account_id))
+
+
+def resolve_alias(root: Path, alias: str) -> ProfileDetails:
+    validate_alias(alias)
+    registry = load_registry(root)
+    account_id = registry["aliases"].get(alias)
+    if not account_id:
+        raise ValueError(f"account alias {alias!r} is not registered; run agy-acct {alias!r} once to migrate/register it")
+    return profile_details(root, alias, account_id, account_record(registry, account_id))
+
+
+def refresh_alias(root: Path, alias: str) -> ProfileDetails:
+    validate_alias(alias)
+    with registry_lock(root):
+        registry = load_registry(root)
+        account_id = registry["aliases"].get(alias)
+        if not account_id:
+            raise ValueError(f"account alias {alias!r} is not registered")
+        record = account_record(registry, account_id)
+        profile = profile_path(root, account_id)
+        email = token_email(profile)
+        other_matches = [candidate for candidate in matching_account_ids(registry, email) if candidate != account_id]
+        if other_matches:
+            raise ValueError(
+                f"authenticated email for alias {alias!r} is already registered to account ID "
+                f"{other_matches[0]}; use --rename <current-primary-alias> {alias} --quarantine-existing "
+                "to reassign the alias after preserving its existing profile"
+            )
+        if email and record.get("email") != email:
+            previous = record.get("email")
+            if previous:
+                emails = record.setdefault("previous_emails", [])
+                if previous not in emails:
+                    emails.append(previous)
+            record["email"] = email
+            record["updated_at"] = timestamp()
+            save_registry(root, registry)
+        return profile_details(root, alias, account_id, record)
+
+
+def service_is_active(alias: str) -> bool:
+    systemctl = shutil.which("systemctl")
+    systemd_escape = shutil.which("systemd-escape")
+    if not systemctl or not systemd_escape:
+        raise ValueError("systemctl and systemd-escape are required to verify the alias service state")
+    escaped_unit = subprocess.run(
+        [systemd_escape, "--template=agy-remote-control@.service", alias],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    if escaped_unit.returncode != 0 or not escaped_unit.stdout.strip():
+        detail = escaped_unit.stderr.strip() or f"exit status {escaped_unit.returncode}"
+        raise ValueError(f"cannot escape alias {alias!r} as a systemd service instance: {detail}")
+    result = subprocess.run(
+        [systemctl, "--user", "is-active", "--quiet", escaped_unit.stdout.strip()],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode == 0:
+        return True
+    if result.returncode in {3, 4}:
+        return False
+    detail = result.stderr.strip() or result.stdout.strip() or f"exit status {result.returncode}"
+    raise ValueError(f"cannot determine whether agy-remote-control@{alias}.service is active: {detail}")
+
+
+def migrate_legacy(root: Path, apply: bool) -> dict[str, object]:
+    root.mkdir(parents=True, exist_ok=True, mode=PRIVATE_DIRECTORY_MODE)
+    with registry_lock(root):
+        registry = load_registry(root)
+        candidates: list[tuple[str, Path, str]] = []
+        skipped: list[dict[str, str]] = []
+        for path in sorted(root.iterdir()):
+            alias = path.name
+            if alias.startswith(".") or alias in RESERVED_NAMES:
+                continue
+            try:
+                validate_alias(alias)
+            except ValueError as error:
+                skipped.append({"alias": alias, "reason": str(error)})
+                continue
+            if path.is_symlink():
+                try:
+                    target = path.resolve(strict=True)
+                except OSError:
+                    skipped.append({"alias": alias, "reason": "broken compatibility symlink"})
+                    continue
+                if target.parent == (root / ACCOUNTS_DIRECTORY).resolve() and target.name in registry["accounts"]:
+                    if alias not in registry["aliases"]:
+                        skipped.append({"alias": alias, "reason": "symlink needs explicit registry reconciliation"})
+                    continue
+                skipped.append({"alias": alias, "reason": "symlink is not a canonical account profile"})
+                continue
+            if not path.is_dir():
+                continue
+            if alias in registry["aliases"]:
+                skipped.append({"alias": alias, "reason": "registered alias has a real directory instead of a compatibility symlink"})
+                continue
+            try:
+                email = token_email(path)
+            except ValueError as error:
+                skipped.append({"alias": alias, "reason": str(error)})
+                continue
+            if not email:
+                skipped.append({"alias": alias, "reason": "no authenticated account email; left untouched"})
+                continue
+            candidates.append((alias, path, email))
+
+        groups: dict[str, list[tuple[str, Path, str]]] = {}
+        for candidate in candidates:
+            groups.setdefault(candidate[2], []).append(candidate)
+
+        migrations: list[tuple[str, Path, str]] = []
+        for email, group in groups.items():
+            existing = matching_account_ids(registry, email)
+            if len(group) > 1:
+                for alias, _, _ in group:
+                    skipped.append({"alias": alias, "reason": f"duplicate email {email} across legacy profiles; choose the authoritative profile explicitly"})
+                continue
+            if existing:
+                alias, _, _ = group[0]
+                skipped.append({"alias": alias, "reason": f"email already belongs to account ID {existing[0]}; rename or reassign explicitly instead of merging"})
+                continue
+            migrations.extend(group)
+
+        planned = [{"alias": alias, "email": email} for alias, _, email in migrations]
+        if not apply:
+            return {"applied": False, "would_migrate": planned, "skipped": skipped}
+
+        service_states = {alias: service_is_active(alias) for alias, _, _ in migrations}
+        migrated: list[dict[str, str]] = []
+        for alias, legacy_path, email in migrations:
+            if service_states[alias]:
+                skipped.append({"alias": alias, "reason": "remote-control service is active; stop it before migrating the profile"})
+                continue
+            account_id = create_account(registry, alias, email)
+            target = profile_path(root, account_id)
+            target.parent.mkdir(parents=True, exist_ok=True, mode=PRIVATE_DIRECTORY_MODE)
+            save_registry(root, registry)
+            legacy_path.rename(target)
+            secure_profile(target)
+            ensure_alias_link(root, alias, account_id)
+            save_registry(root, registry)
+            migrated.append({"alias": alias, "account_id": account_id, "email": email})
+        return {"applied": True, "migrated": migrated, "skipped": skipped}
+
+
+def rename_alias(root: Path, old_alias: str, new_alias: str, quarantine_existing: bool) -> dict[str, object]:
+    validate_alias(old_alias)
+    validate_alias(new_alias)
+    if old_alias == new_alias:
+        raise ValueError("old and new aliases are identical")
+    with registry_lock(root):
+        registry = load_registry(root)
+        account_id = registry["aliases"].get(old_alias)
+        if not account_id:
+            raise ValueError(f"source alias {old_alias!r} is not registered")
+        existing_id = registry["aliases"].get(new_alias)
+        if existing_id and existing_id != account_id and not quarantine_existing:
+            raise ValueError(
+                f"destination alias {new_alias!r} already belongs to account ID {existing_id}; "
+                "pass --quarantine-existing to preserve and reassign its existing profile"
+            )
+        record = account_record(registry, account_id)
+        service_aliases = set(record["aliases"]) | {old_alias, new_alias}
+        active_services = [alias for alias in sorted(service_aliases) if service_is_active(alias)]
+        if active_services:
+            raise ValueError(
+                "stop all alias-specific remote-control services before renaming the account: "
+                + ", ".join(active_services)
+            )
+
+        profile = profile_path(root, account_id)
+        source_alias_path = root / old_alias
+        if source_alias_path.exists() and not source_alias_path.is_symlink():
+            raise ValueError(
+                f"source alias path {source_alias_path} is still a real directory; "
+                f"run agy-acct {old_alias} once to migrate it before renaming"
+            )
+        if source_alias_path.is_symlink() and source_alias_path.resolve() != profile.resolve():
+            raise ValueError(f"source alias path {source_alias_path} points to a different profile")
+        secure_profile(profile)
+        previous_primary = record.get("primary_alias")
+        destination = root / new_alias
+        quarantined: str | None = None
+        reassigned_archive: str | None = None
+        existing_profile: Path | None = None
+        destination_archive: Path | None = None
+        existing_record: AccountRecord | None = None
+
+        if existing_id and existing_id != account_id:
+            existing_record = account_record(registry, existing_id)
+            remaining_aliases = [name for name in existing_record["aliases"] if name != new_alias]
+            if remaining_aliases:
+                raise ValueError(
+                    f"destination alias {new_alias!r} belongs to account ID {existing_id}, "
+                    "which still has other aliases; refusing to split or merge its profile"
+                )
+            existing_profile = profile_path(root, existing_id)
+            if existing_profile.exists():
+                archive = archive_directory(root)
+                archived_path = archive / (
+                    f"{new_alias}-profile-{existing_id}-"
+                    f"{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}-{uuid.uuid4().hex[:8]}"
+                )
+                reassigned_archive = str(archived_path)
+                existing_record["archived_profile"] = reassigned_archive
+                existing_record["retired_at"] = timestamp()
+            existing_record["aliases"] = []
+            existing_record["primary_alias"] = None
+            existing_record["updated_at"] = timestamp()
+            registry["aliases"].pop(new_alias, None)
+
+        if destination.is_symlink():
+            destination_target = destination.resolve()
+            if destination_target != profile.resolve() and not (existing_profile and destination_target == existing_profile.resolve()):
+                raise ValueError(f"destination alias path {destination} points to a different profile")
+        elif destination.exists():
+            if not quarantine_existing:
+                raise ValueError(
+                    f"destination alias path {destination} already contains a profile; "
+                    "pass --quarantine-existing to preserve it under the archive directory"
+                )
+            archive = archive_directory(root)
+            destination_archive = archive / (
+                f"{new_alias}-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}-{uuid.uuid4().hex[:8]}"
+            )
+            quarantined = str(destination_archive)
+
+        add_alias(registry, new_alias, account_id)
+        record["primary_alias"] = new_alias
+        record["updated_at"] = timestamp()
+        if quarantined:
+            record.setdefault("quarantined_profiles", []).append({"path": quarantined, "created_at": timestamp()})
+        save_registry(root, registry)
+
+        if reassigned_archive and existing_profile and existing_profile.exists():
+            existing_profile.rename(Path(reassigned_archive))
+            secure_profile(Path(reassigned_archive))
+        if destination_archive:
+            destination.rename(destination_archive)
+            secure_profile(destination_archive)
+        if destination.is_symlink() and destination.resolve() != profile.resolve():
+            destination.unlink()
+        if existing_id and existing_id != account_id and existing_record and existing_record.get("primary_alias"):
+            ensure_alias_link(root, existing_record["primary_alias"], existing_id)
+        for alias_to_remove in {old_alias, previous_primary}:
+            if not alias_to_remove:
+                continue
+            alias_path = root / alias_to_remove
+            if alias_path.is_symlink() and alias_path.resolve() == profile.resolve():
+                alias_path.unlink()
+        ensure_alias_link(root, new_alias, account_id)
+        save_registry(root, registry)
+        return {
+            "account_id": account_id,
+            "old_alias": old_alias,
+            "new_alias": new_alias,
+            "primary_alias": new_alias,
+            "profile_dir": str(profile),
+            "quarantined_profile": quarantined,
+            "reassigned_profile_archive": reassigned_archive,
+        }
+
+
+def list_accounts(root: Path) -> str:
+    with registry_lock(root):
+        registry = load_registry(root)
+        lines: list[str] = []
+        seen: set[str] = set()
+        for alias, account_id in sorted(registry["aliases"].items()):
+            record = account_record(registry, account_id)
+            details = profile_details(root, alias, account_id, record)
+            marker = " primary" if record.get("primary_alias") == alias else " alias"
+            email = details.get("email") or "email unknown"
+            status = "authenticated" if details["authenticated"] else "not signed in"
+            lines.append(f"{alias:<28} {account_id}  {email}  {status}{marker}")
+            seen.add(alias)
+        for path in sorted(root.iterdir()):
+            if path.name.startswith(".") or path.name in RESERVED_NAMES or path.name in seen or path.name == REGISTRY_FILENAME:
+                continue
+            if path.is_dir() and not path.is_symlink():
+                try:
+                    email = token_email(path) or "email unknown"
+                except ValueError:
+                    email = "identity conflict"
+                status = "authenticated" if is_authenticated(path) else "not signed in"
+                lines.append(f"{path.name:<28} {'legacy/unregistered':<36} {email}  {status}")
+        return "\n".join(lines) if lines else f"No accounts found in {root}"
+
+
+def emit_json(value: object) -> None:
+    print(json.dumps(value, indent=2, sort_keys=True))
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Manage stable AGY account IDs and alias mappings")
+    parser.add_argument("--accounts-dir", default=os.environ.get("AGY_ACCOUNTS_DIR", str(Path.home() / ".agy-accounts")))
+    subparsers = parser.add_subparsers(dest="command", required=True)
+
+    ensure_parser = subparsers.add_parser("ensure")
+    ensure_parser.add_argument("alias")
+    resolve_parser = subparsers.add_parser("resolve")
+    resolve_parser.add_argument("alias")
+    refresh_parser = subparsers.add_parser("refresh")
+    refresh_parser.add_argument("alias")
+    subparsers.add_parser("list")
+    migrate_parser = subparsers.add_parser("migrate")
+    migrate_parser.add_argument("--apply", action="store_true")
+    rename_parser = subparsers.add_parser("rename")
+    rename_parser.add_argument("old_alias")
+    rename_parser.add_argument("new_alias")
+    rename_parser.add_argument("--quarantine-existing", action="store_true")
+
+    args = parser.parse_args()
+    root = Path(args.accounts_dir).expanduser()
+    try:
+        if args.command == "ensure":
+            emit_json(ensure_account(root, args.alias))
+        elif args.command == "resolve":
+            emit_json(resolve_alias(root, args.alias))
+        elif args.command == "refresh":
+            emit_json(refresh_alias(root, args.alias))
+        elif args.command == "list":
+            print(list_accounts(root))
+        elif args.command == "migrate":
+            emit_json(migrate_legacy(root, args.apply))
+        elif args.command == "rename":
+            emit_json(rename_alias(root, args.old_alias, args.new_alias, args.quarantine_existing))
+        return 0
+    except (OSError, ValueError) as error:
+        print(f"agy-acct-registry: {error}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

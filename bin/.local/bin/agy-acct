@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-accounts_dir="${AGY_ACCOUNTS_DIR:-$HOME/.agy-accounts}"
+accounts_dir="$(realpath -m -- "${AGY_ACCOUNTS_DIR:-$HOME/.agy-accounts}")"
 target_cli_dir="$HOME/.gemini/antigravity-cli"
 target_config_dir="$HOME/.gemini/config"
 script_path="$(readlink -f -- "${BASH_SOURCE[0]}")"
@@ -37,6 +37,15 @@ Environment overrides:
 EOF
 }
 
+decode_systemd_instance() {
+  local value="$1"
+  if [[ "$value" == *'\x'* ]]; then
+    python3 -c 'import re,sys; print(re.sub(r"\\x([0-9a-fA-F]{2})", lambda m: chr(int(m.group(1), 16)), sys.argv[1]), end="")' "$value"
+  else
+    printf '%s' "$value"
+  fi
+}
+
 registry() {
   if [[ ! -f "$registry_tool" ]]; then
     printf 'agy-acct: account registry helper not found: %s\n' "$registry_tool" >&2
@@ -65,7 +74,7 @@ case "$1" in
     ;;
   --resolve)
     [[ $# -eq 2 ]] || { usage >&2; exit 2; }
-    registry resolve "$2"
+    registry resolve "$(decode_systemd_instance "$2")"
     exit $?
     ;;
   --migrate)
@@ -75,15 +84,15 @@ case "$1" in
     ;;
   --rename)
     [[ $# -ge 3 ]] || { usage >&2; exit 2; }
-    old_alias="$2"
-    new_alias="$3"
+    old_alias="$(decode_systemd_instance "$2")"
+    new_alias="$(decode_systemd_instance "$3")"
     shift 3
     registry rename "$old_alias" "$new_alias" "$@"
     exit $?
     ;;
 esac
 
-account="$1"
+account="$(decode_systemd_instance "$1")"
 shift
 
 agy_bin="${AGY_BIN:-}"
@@ -105,10 +114,13 @@ fi
 
 systemd_service_name() {
   local alias="$1"
-  if command -v systemd-escape >/dev/null 2>&1; then
+  if [[ "$alias" =~ ^[A-Za-z0-9._-]+$ ]]; then
+    printf 'agy-remote-control@%s.service\n' "$alias"
+  elif command -v systemd-escape >/dev/null 2>&1; then
     systemd-escape --template=agy-remote-control@.service "$alias"
   else
-    printf 'agy-remote-control@%s.service\n' "$alias"
+    printf 'agy-acct: systemd-escape is required for alias %s\n' "$alias" >&2
+    return 1
   fi
 }
 

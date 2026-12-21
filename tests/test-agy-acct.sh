@@ -66,7 +66,7 @@ cat > "$fake_bin/systemd-escape" <<'FAKE_SYSTEMD_ESCAPE'
 import sys
 if len(sys.argv) != 3 or sys.argv[1] != "--template=agy-remote-control@.service":
     raise SystemExit(2)
-instance = sys.argv[2].replace("@", r"\x40")
+instance = sys.argv[2].replace("-", r"\x2d").replace("@", r"\x40").replace("+", r"\x2b")
 print(f"agy-remote-control@{instance}.service")
 FAKE_SYSTEMD_ESCAPE
 chmod +x "$fake_bin/systemd-escape"
@@ -76,7 +76,7 @@ cat > "$fake_bin/systemctl" <<'FAKE_SYSTEMCTL'
 [[ "$1" == "--user" && "$2" == "is-active" && "$3" == "--quiet" ]] || exit 2
 case "$4" in
   agy-remote-control@uncertain.service) exit 1 ;;
-  agy-remote-control@default.service|agy-remote-control@alpha.service|agy-remote-control@beta.service|agy-remote-control@active-legacy.service|agy-remote-control@secondary.service|agy-remote-control@daniel\\x40dyung.me.service) exit 0 ;;
+  agy-remote-control@default.service|agy-remote-control@alpha.service|agy-remote-control@beta.service|agy-remote-control@active-legacy.service|agy-remote-control@legacy-hyphen.service|agy-remote-control@secondary.service|agy-remote-control@daniel\\x40dyung.me.service) exit 0 ;;
   *) exit 3 ;;
 esac
 FAKE_SYSTEMCTL
@@ -149,6 +149,8 @@ grep -Fxq 'MCP_CONFIG=present' <<<"$alpha_out"
 grep -Fxq 'PLUGIN=shared-plugin' <<<"$alpha_out"
 grep -Fxq 'PROJECT=shared-project' <<<"$alpha_out"
 alpha_id="$(sed -n 's/^AGY_ACCOUNT_ID=//p' <<<"$alpha_out")"
+trailing_slash_out="$(HOME="$test_home" PATH="$fake_bin:$PATH" AGY_ACCOUNTS_DIR="$accounts_dir/" AGY_BIN="$fake_agy" "$script" alpha --version)"
+grep -Fxq "AGY_ACCOUNT_ID=$alpha_id" <<<"$trailing_slash_out"
 [[ -L "$accounts_dir/alpha" ]]
 [[ "$(stat -c '%a' "$accounts_dir/registry.json")" == 600 ]]
 [[ "$(stat -c '%a' "$accounts_dir/accounts/$alpha_id")" == 700 ]]
@@ -165,8 +167,14 @@ beta_id="$(sed -n 's/^AGY_ACCOUNT_ID=//p' <<<"$beta_out")"
 email_alias_out="$(run_agy 'daniel@dyung.me' --version)"
 grep -Fxq 'AGY_ACCOUNT=daniel@dyung.me' <<<"$email_alias_out"
 grep -Fq 'daniel@dyung.me' "$accounts_dir/registry.json"
+escaped_email_out="$(run_agy 'daniel\x40dyung.me' --version)"
+grep -Fxq 'AGY_ACCOUNT=daniel@dyung.me' <<<"$escaped_email_out"
+[[ "$(sed -n 's/^AGY_ACCOUNT_ID=//p' <<<"$escaped_email_out")" == "$(sed -n 's/^AGY_ACCOUNT_ID=//p' <<<"$email_alias_out")" ]]
 email_status="$(HOME="$test_home" PATH="$fake_bin:$PATH" AGY_ACCOUNTS_DIR="$accounts_dir" AGY_BIN="$fake_agy" "$script" 'daniel@dyung.me' remote-control status)"
 grep -Fq 'Daemon status: active (systemd: agy-remote-control@daniel\x40dyung.me.service)' <<<"$email_status"
+hyphen_out="$(run_agy legacy-hyphen --version)"
+hyphen_status="$(HOME="$test_home" PATH="$fake_bin:$PATH" AGY_ACCOUNTS_DIR="$accounts_dir" AGY_BIN="$fake_agy" "$script" legacy-hyphen remote-control status)"
+grep -Fq 'Daemon status: active (systemd: agy-remote-control@legacy-hyphen.service)' <<<"$hyphen_status"
 [[ -L "$accounts_dir/beta" ]]
 [[ "$(cat "$accounts_dir/accounts/$beta_id/antigravity-cli/antigravity-oauth-token")" == *'beta@example.com'* ]]
 [[ "$(cat "$accounts_dir/accounts/$beta_id/config/config.json")" == '{"account":"beta"}' ]]
@@ -293,7 +301,7 @@ printf '{"id_token_email":"same@example.com"}\n' > "$rename_root/edu-gmail.com/a
 printf '{"id_token_email":"same@example.com"}\n' > "$rename_root/oyekunle-daniel-oluwaseun/antigravity-cli/antigravity-oauth-token-unified"
 printf 'original history\n' > "$rename_root/edu-gmail.com/antigravity-cli/brain/original/.system_generated/logs/transcript.jsonl"
 printf 'unrelated copied history\n' > "$rename_root/oyekunle-daniel-oluwaseun/antigravity-cli/brain/copied/.system_generated/logs/transcript.jsonl"
-HOME="$test_home" AGY_ACCOUNTS_DIR="$rename_root" AGY_BIN="$fake_agy" "$script" edu-gmail.com --version >/dev/null
+HOME="$test_home" PATH="$fake_bin:$PATH" AGY_ACCOUNTS_DIR="$rename_root" AGY_BIN="$fake_agy" "$script" edu-gmail.com --version >/dev/null
 old_id="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["aliases"]["edu-gmail.com"])' "$rename_root/registry.json")"
 duplicate_migration="$(HOME="$test_home" PATH="$fake_bin:$PATH" AGY_ACCOUNTS_DIR="$rename_root" "$script" --migrate --apply)"
 grep -Fq 'email already belongs to account ID' <<<"$duplicate_migration"
@@ -370,7 +378,7 @@ grep -Fq 'Daemon status: active (systemd: agy-remote-control@alpha.service)' <<<
 grep -Fq 'Signed in as: fake@example.com' <<<"$alpha_status"
 
 # The systemd template intentionally retains alias-based instance names.
-grep -Fq 'ExecStart=%h/.local/bin/agy-acct %I remote-control serve' "$unit"
+grep -Fq 'ExecStart=%h/.local/bin/agy-acct %i remote-control serve' "$unit"
 if command -v systemd-analyze >/dev/null 2>&1; then
   systemd-analyze verify "$unit" >/dev/null
 fi

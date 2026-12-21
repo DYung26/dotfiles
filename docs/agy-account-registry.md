@@ -45,7 +45,7 @@ The default Antigravity profile is intentionally separate and remains at `~/.gem
 }
 ```
 
-Additional account metadata records previous emails, quarantined legacy profiles, and retired profile archives when applicable. Registry writes are locked and atomically replaced. The registry and lock are owner-only (`0600`); account directories are owner-only (`0700`).
+Additional account metadata records previous emails, quarantined legacy profiles, and retired profile archives when applicable. Registry writes are locked and atomically replaced. The registry and lock are owner-only (`0600`); account directories are owner-only (`0700`). The `AGY_ACCOUNTS_DIR` override is normalized to an absolute path before it is passed to the registry or used for canonical-path validation.
 
 For compatibility with tools that still scan `~/.agy-accounts/<alias>/antigravity-cli`, only the account's `primary_alias` has a symlink to `accounts/<account-id>`. Non-primary aliases remain valid selectors in the registry but do not get additional symlinks. This prevents legacy scanners from discovering the same session more than once.
 
@@ -64,7 +64,7 @@ Inside the Antigravity process:
 - `AGY_ACCOUNT_PROFILE_DIR` is the canonical profile directory (the default account exposes its existing `~/.gemini/antigravity-cli` directory).
 - `AGY_ACCOUNTS_DIR` is the registry root.
 
-Systemd instance names such as `agy-remote-control@<alias>.service` remain alias-based (and are escaped with `systemd-escape` when an alias contains special characters). The unit uses `%I` so `agy-acct` receives the original, unescaped alias. The wrapper resolves the canonical profile. Changing an alias does not require changing the storage identity. After a primary-alias rename, switch the service instance separately: disable the old alias unit and enable/start the new alias unit once the profile rename is complete.
+Systemd instance names such as `agy-remote-control@<alias>.service` remain alias-based. Safe legacy aliases (`[A-Za-z0-9._-]+`) retain their literal unit names for compatibility with already-enabled services; aliases containing other supported characters are escaped with `systemd-escape`. The unit uses `%i` so `agy-acct` receives the escaped instance for special aliases and decodes its `\xNN` sequences, while old hyphenated instances still arrive unchanged. Changing an alias does not change the storage identity. After a primary-alias rename, switch the service instance separately: disable the old alias unit and enable/start the new alias unit once the profile rename is complete.
 
 ## Migration and collision safety
 

@@ -25,6 +25,7 @@ REGISTRY_LOCK_FILENAME = ".registry.lock"
 REGISTRY_TEMP_PREFIX = ".registry."
 REGISTRY_VERSION = 1
 ACCOUNT_ID_TYPE = "local_uuid"
+SYSTEMD_SAFE_INSTANCE_PATTERN = re.compile(r"^[A-Za-z0-9._-]+$")
 PRIVATE_DIRECTORY_MODE = 0o700
 PRIVATE_FILE_MODE = 0o600
 RESERVED_NAMES = {"default", ACCOUNTS_DIRECTORY, ARCHIVE_DIRECTORY, REGISTRY_FILENAME}
@@ -465,20 +466,28 @@ def refresh_alias(root: Path, alias: str) -> ProfileDetails:
 
 def service_is_active(alias: str) -> bool:
     systemctl = shutil.which("systemctl")
-    systemd_escape = shutil.which("systemd-escape")
-    if not systemctl or not systemd_escape:
-        raise ValueError("systemctl and systemd-escape are required to verify the alias service state")
-    escaped_unit = subprocess.run(
-        [systemd_escape, "--template=agy-remote-control@.service", alias],
-        check=False,
-        capture_output=True,
-        text=True,
-    )
-    if escaped_unit.returncode != 0 or not escaped_unit.stdout.strip():
-        detail = escaped_unit.stderr.strip() or f"exit status {escaped_unit.returncode}"
-        raise ValueError(f"cannot escape alias {alias!r} as a systemd service instance: {detail}")
+    if not systemctl:
+        raise ValueError("systemctl is unavailable; cannot safely verify the alias service state")
+
+    if SYSTEMD_SAFE_INSTANCE_PATTERN.fullmatch(alias):
+        unit = f"agy-remote-control@{alias}.service"
+    else:
+        systemd_escape = shutil.which("systemd-escape")
+        if not systemd_escape:
+            raise ValueError("systemd-escape is required to verify aliases containing special characters")
+        escaped_unit = subprocess.run(
+            [systemd_escape, "--template=agy-remote-control@.service", alias],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        if escaped_unit.returncode != 0 or not escaped_unit.stdout.strip():
+            detail = escaped_unit.stderr.strip() or f"exit status {escaped_unit.returncode}"
+            raise ValueError(f"cannot escape alias {alias!r} as a systemd service instance: {detail}")
+        unit = escaped_unit.stdout.strip()
+
     result = subprocess.run(
-        [systemctl, "--user", "is-active", "--quiet", escaped_unit.stdout.strip()],
+        [systemctl, "--user", "is-active", "--quiet", unit],
         check=False,
         capture_output=True,
         text=True,
@@ -488,7 +497,7 @@ def service_is_active(alias: str) -> bool:
     if result.returncode in {3, 4}:
         return False
     detail = result.stderr.strip() or result.stdout.strip() or f"exit status {result.returncode}"
-    raise ValueError(f"cannot determine whether agy-remote-control@{alias}.service is active: {detail}")
+    raise ValueError(f"cannot determine whether {unit} is active: {detail}")
 
 
 def migrate_legacy(root: Path, apply: bool) -> dict[str, object]:

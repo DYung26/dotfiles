@@ -45,13 +45,14 @@ list_accounts() {
   fi
 
   local found=0
-  local entry name token_file status
+  local entry name legacy_token unified_token status
   for entry in "$accounts_dir"/*; do
     [[ -d "$entry" ]] || continue
     found=1
     name="$(basename -- "$entry")"
-    token_file="$entry/antigravity-cli/antigravity-oauth-token"
-    if [[ -s "$token_file" ]]; then
+    legacy_token="$entry/antigravity-cli/antigravity-oauth-token"
+    unified_token="$entry/antigravity-cli/antigravity-oauth-token-unified"
+    if [[ -s "$legacy_token" || -s "$unified_token" ]]; then
       status="authenticated"
     else
       status="not signed in"
@@ -105,8 +106,36 @@ if [[ ! -x "$agy_bin" ]]; then
   exit 1
 fi
 
+render_remote_control_status() {
+  local service="$1"
+  local output="$2"
+
+  if systemctl --user is-active --quiet "$service" && [[ "$output" == *"Daemon status: inactive"* ]]; then
+    printf '%s\n' "$output" | awk -v unit="$service" '
+      /^Daemon status:/ {
+        print "Daemon status: active (systemd: " unit ")"
+        next
+      }
+      /^Check logs with: journalctl --user -u antigravity-cli-daemon\.service/ { next }
+      { print }
+    '
+  else
+    printf '%s\n' "$output"
+  fi
+}
+
 if [[ "$account" == "default" ]]; then
   export AGY_ACCOUNT="default"
+  if [[ "${1:-}" == "remote-control" && "${2:-}" == "status" ]]; then
+    service="agy-remote-control@default.service"
+    if output=$("$agy_bin" "$@" 2>&1); then
+      status=0
+    else
+      status=$?
+    fi
+    render_remote_control_status "$service" "$output"
+    exit "$status"
+  fi
   exec "$agy_bin" "$@"
 fi
 
@@ -151,6 +180,23 @@ done
 if [[ -f "$target_config_dir/mcp_config.json" ]]; then
   : >> "$acct_config_dir/mcp_config.json"
   bwrap_args+=(--bind "$target_config_dir/mcp_config.json" "$target_config_dir/mcp_config.json")
+fi
+
+if [[ "${1:-}" == "remote-control" && "${2:-}" == "status" ]]; then
+  service="agy-remote-control@${account}.service"
+  if output="$(
+    bwrap \
+      "${bwrap_args[@]}" \
+      --unsetenv DBUS_SESSION_BUS_ADDRESS \
+      --setenv AGY_ACCOUNT "$account" \
+      -- "$agy_bin" "$@" 2>&1
+  )"; then
+    status=0
+  else
+    status=$?
+  fi
+  render_remote_control_status "$service" "$output"
+  exit "$status"
 fi
 
 exec bwrap \

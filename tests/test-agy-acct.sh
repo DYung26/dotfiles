@@ -20,8 +20,17 @@ printf 'HOME=%s\n' "$HOME"
 printf 'AGY_ACCOUNT=%s\n' "${AGY_ACCOUNT:-}"
 printf 'DBUS=%s\n' "${DBUS_SESSION_BUS_ADDRESS:-unset}"
 printf 'ARGS=%s\n' "$*"
+if [[ "$*" == "remote-control status" ]]; then
+  printf 'Daemon status: inactive\n'
+  printf 'Check logs with: journalctl --user -u antigravity-cli-daemon.service -n 50\n'
+  printf 'Instance name: fake-instance\n'
+  printf 'Signed in as: fake@example.com\n'
+  exit 0
+fi
 if [[ "${AGY_ACCOUNT:-}" != "default" ]]; then
-  printf 'token-for-%s\n' "${AGY_ACCOUNT:-unknown}" > "$cli_dir/antigravity-oauth-token"
+  token_name=antigravity-oauth-token
+  [[ "${AGY_ACCOUNT:-}" != "alpha" ]] || token_name=antigravity-oauth-token-unified
+  printf 'token-for-%s\n' "${AGY_ACCOUNT:-unknown}" > "$cli_dir/$token_name"
   # Verify atomic rename inside ~/.gemini/config/ works per account
   printf '{"account":"%s"}\n' "${AGY_ACCOUNT:-unknown}" > "$cfg_dir/config.json.tmp"
   mv "$cfg_dir/config.json.tmp" "$cfg_dir/config.json"
@@ -31,6 +40,18 @@ if [[ "${AGY_ACCOUNT:-}" != "default" ]]; then
 fi
 FAKE_AGY
 chmod +x "$fake_agy"
+
+fake_bin="$tmp_root/bin"
+mkdir -p "$fake_bin"
+cat > "$fake_bin/systemctl" <<'FAKE_SYSTEMCTL'
+#!/usr/bin/env bash
+[[ "$1" == "--user" && "$2" == "is-active" && "$3" == "--quiet" ]] || exit 2
+case "$4" in
+  agy-remote-control@default.service|agy-remote-control@alpha.service) exit 0 ;;
+  *) exit 3 ;;
+esac
+FAKE_SYSTEMCTL
+chmod +x "$fake_bin/systemctl"
 
 # 1. --help works
 help_out="$("$script" --help)"
@@ -84,7 +105,7 @@ grep -Fxq 'DBUS=unset' <<< "$beta_out"
 grep -Fxq 'ARGS=-c' <<< "$beta_out"
 
 # Verify tokens and config.json landed in isolated account directories
-[[ "$(cat "$accounts_dir/alpha/antigravity-cli/antigravity-oauth-token")" == "token-for-alpha" ]]
+[[ "$(cat "$accounts_dir/alpha/antigravity-cli/antigravity-oauth-token-unified")" == "token-for-alpha" ]]
 [[ "$(cat "$accounts_dir/beta/antigravity-cli/antigravity-oauth-token")" == "token-for-beta" ]]
 [[ "$(cat "$accounts_dir/alpha/config/config.json")" == '{"account":"alpha"}' ]]
 [[ "$(cat "$accounts_dir/beta/config/config.json")" == '{"account":"beta"}' ]]
@@ -96,9 +117,19 @@ grep -Eq '^alpha[[:space:]]+authenticated$' <<< "$list_out"
 grep -Eq '^beta[[:space:]]+authenticated$' <<< "$list_out"
 grep -Eq '^gamma[[:space:]]+not signed in$' <<< "$list_out"
 
-# 6. Verify systemd template unit syntax if systemd-analyze is available
+# 6. Status reflects the account-specific systemd template unit, not the vendor unit.
+default_status="$(PATH="$fake_bin:$PATH" AGY_ACCOUNTS_DIR="$accounts_dir" AGY_BIN="$fake_agy" "$script" default remote-control status)"
+grep -Fq 'Daemon status: active (systemd: agy-remote-control@default.service)' <<< "$default_status"
+! grep -Fq 'antigravity-cli-daemon.service' <<< "$default_status"
+
+alpha_status="$(PATH="$fake_bin:$PATH" AGY_ACCOUNTS_DIR="$accounts_dir" AGY_BIN="$fake_agy" "$script" alpha remote-control status)"
+grep -Fq 'Daemon status: active (systemd: agy-remote-control@alpha.service)' <<< "$alpha_status"
+! grep -Fq 'antigravity-cli-daemon.service' <<< "$alpha_status"
+grep -Fq 'Signed in as: fake@example.com' <<< "$alpha_status"
+
+# 7. Verify systemd template unit syntax if systemd-analyze is available
 if command -v systemd-analyze >/dev/null 2>&1; then
   systemd-analyze verify "$unit" >/dev/null 2>&1 || true
 fi
 
-printf 'PASS: agy-acct isolates ~/.gemini/antigravity-cli and config.json while preserving real $HOME\n'
+printf 'PASS: agy-acct recognizes both OAuth token formats and reports per-account systemd status\n'

@@ -207,6 +207,11 @@ migrated_id="$(python3 -c 'import json,sys; print(json.load(sys.stdin)["migrated
 [[ -L "$migration_root/legacy" ]]
 [[ -d "$migration_root/active-legacy" && ! -L "$migration_root/active-legacy" ]]
 grep -Fq 'remote-control service is active' <<<"$apply_out"
+if HOME="$test_home" PATH="$fake_bin:$PATH" AGY_ACCOUNTS_DIR="$migration_root" AGY_BIN="$fake_agy" "$script" active-legacy --version >/dev/null 2>&1; then
+  printf 'FAIL: direct account startup must not migrate a profile while its service is active\n' >&2
+  exit 1
+fi
+[[ -d "$migration_root/active-legacy" && ! -L "$migration_root/active-legacy" ]]
 grep -Fxq 'original transcript' "$migration_root/accounts/$migrated_id/antigravity-cli/brain/conversation/.system_generated/logs/transcript.jsonl"
 
 uncertain_root="$tmp_root/uncertain-accounts"

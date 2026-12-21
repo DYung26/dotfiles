@@ -70,6 +70,6 @@ Systemd instance names such as `agy-remote-control@<alias>.service` remain alias
 
 Legacy profile directories are renamed into canonical UUID directories; their contents are not copied or merged. This preserves SQLite databases and sidecars, brain/transcript files, cache, annotations, config, timestamps, and other profile state.
 
-The migration command only automatically migrates profiles with a readable authenticated email that is unique among the legacy profiles. It skips profiles with duplicate emails, profiles without identity metadata, and profiles whose alias-specific remote-control service is active. If systemd state cannot be determined, it fails closed.
+The migration command only automatically migrates profiles with a readable authenticated email that is unique among the legacy profiles. It skips profiles with duplicate emails, profiles without identity metadata, and profiles whose alias-specific remote-control service is active. Direct first-use migration through `agy-acct <alias>` also refuses to move a legacy profile while its service is active. If systemd state cannot be determined, it fails closed.
 
 A duplicate email is not proof that two local profile directories contain interchangeable history. Resolve the authoritative profile explicitly and quarantine the other directory. Never merge histories merely because the token email matches. The default profile is never included in named-account migration.

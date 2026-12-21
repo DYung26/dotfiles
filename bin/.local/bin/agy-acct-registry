@@ -317,6 +317,8 @@ def ensure_account(root: Path, alias: str) -> ProfileDetails:
             record = account_record(registry, account_id)
             profile = profile_path(root, account_id)
             if not profile.exists() and legacy_path.is_dir() and not legacy_path.is_symlink():
+                if service_is_active(alias):
+                    raise ValueError(f"stop agy-remote-control@{alias}.service before migrating its legacy profile")
                 profile.parent.mkdir(parents=True, exist_ok=True, mode=PRIVATE_DIRECTORY_MODE)
                 legacy_path.rename(profile)
             secure_profile(profile)
@@ -405,6 +407,8 @@ def ensure_account(root: Path, alias: str) -> ProfileDetails:
                 "old profile separately and attach the alias to the existing account."
             )
 
+        if legacy_path.is_dir() and not legacy_path.is_symlink() and service_is_active(alias):
+            raise ValueError(f"stop agy-remote-control@{alias}.service before migrating its legacy profile")
         account_id = create_account(registry, alias, email)
         profile = profile_path(root, account_id)
         profile.parent.mkdir(parents=True, exist_ok=True, mode=PRIVATE_DIRECTORY_MODE)

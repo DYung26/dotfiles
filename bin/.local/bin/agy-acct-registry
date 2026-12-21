@@ -124,10 +124,10 @@ def new_registry() -> Registry:
 
 def load_registry(root: Path) -> Registry:
     path = root / REGISTRY_FILENAME
-    if not path.exists():
-        return new_registry()
     if path.is_symlink():
         raise ValueError(f"refusing to follow symlinked account registry: {path}")
+    if not path.exists():
+        return new_registry()
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as error:
@@ -392,6 +392,8 @@ def ensure_account(root: Path, alias: str) -> ProfileDetails:
             save_registry(root, registry)
             return profile_details(root, alias, account_id, record)
 
+        if legacy_path.exists() and not legacy_path.is_dir():
+            raise ValueError(f"legacy alias path {legacy_path} exists but is not a profile directory")
         email = token_email(legacy_path) if legacy_path.is_dir() else None
         matches = matching_account_ids(registry, email)
         if len(matches) > 1:
@@ -548,16 +550,20 @@ def migrate_legacy(root: Path, apply: bool) -> dict[str, object]:
                 continue
             migrations.extend(group)
 
-        planned = [{"alias": alias, "email": email} for alias, _, email in migrations]
-        if not apply:
-            return {"applied": False, "would_migrate": planned, "skipped": skipped}
-
         service_states = {alias: service_is_active(alias) for alias, _, _ in migrations}
-        migrated: list[dict[str, str]] = []
+        eligible: list[tuple[str, Path, str]] = []
         for alias, legacy_path, email in migrations:
             if service_states[alias]:
                 skipped.append({"alias": alias, "reason": "remote-control service is active; stop it before migrating the profile"})
-                continue
+            else:
+                eligible.append((alias, legacy_path, email))
+
+        planned = [{"alias": alias, "email": email} for alias, _, email in eligible]
+        if not apply:
+            return {"applied": False, "would_migrate": planned, "skipped": skipped}
+
+        migrated: list[dict[str, str]] = []
+        for alias, legacy_path, email in eligible:
             account_id = create_account(registry, alias, email)
             target = profile_path(root, account_id)
             target.parent.mkdir(parents=True, exist_ok=True, mode=PRIVATE_DIRECTORY_MODE)
@@ -570,6 +576,100 @@ def migrate_legacy(root: Path, apply: bool) -> dict[str, object]:
         return {"applied": True, "migrated": migrated, "skipped": skipped}
 
 
+def rename_legacy_alias(
+    root: Path,
+    registry: Registry,
+    old_alias: str,
+    new_alias: str,
+    quarantine_existing: bool,
+) -> dict[str, object]:
+    source = root / old_alias
+    destination = root / new_alias
+    if source.is_symlink() or not source.is_dir():
+        raise ValueError(f"source alias {old_alias!r} is not an unregistered legacy profile directory")
+    if new_alias in registry["aliases"]:
+        raise ValueError(f"destination alias {new_alias!r} is already registered")
+    if destination.is_symlink():
+        raise ValueError(f"destination alias path {destination} is a symlink; reconcile it explicitly first")
+    if destination.exists() and not destination.is_dir():
+        raise ValueError(f"destination alias path {destination} exists but is not a profile directory")
+    if destination.exists() and not quarantine_existing:
+        raise ValueError(
+            f"destination alias path {destination} already contains data; "
+            "pass --quarantine-existing to archive it without merging"
+        )
+
+    active_services = [alias for alias in (old_alias, new_alias) if service_is_active(alias)]
+    if active_services:
+        raise ValueError(
+            "stop both alias-specific remote-control services before renaming the legacy profile: "
+            + ", ".join(active_services)
+        )
+
+    email = token_email(source)
+    matches = matching_account_ids(registry, email)
+    if matches:
+        raise ValueError(
+            f"source email {email} is already registered to account ID {matches[0]}; "
+            "refusing to merge this legacy profile into an existing account"
+        )
+
+    registry_path = root / REGISTRY_FILENAME
+    registry_existed = registry_path.exists()
+    original_registry = json.loads(json.dumps(registry))
+    account_id = create_account(registry, new_alias, email)
+    add_alias(registry, old_alias, account_id)
+    profile = profile_path(root, account_id)
+    if profile.exists():
+        raise ValueError(f"canonical profile path already exists: {profile}")
+
+    archived_path: Path | None = None
+    if destination.exists():
+        archive = archive_directory(root)
+        archived_path = archive / (
+            f"{new_alias}-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}-{uuid.uuid4().hex[:8]}"
+        )
+
+    moved_source = False
+    moved_destination = False
+    created_link = False
+    try:
+        profile.parent.mkdir(parents=True, exist_ok=True, mode=PRIVATE_DIRECTORY_MODE)
+        if archived_path:
+            destination.rename(archived_path)
+            moved_destination = True
+            secure_profile(archived_path)
+        source.rename(profile)
+        moved_source = True
+        secure_profile(profile)
+        ensure_alias_link(root, new_alias, account_id)
+        created_link = True
+        save_registry(root, registry)
+    except BaseException:
+        if created_link:
+            alias_link = root / new_alias
+            if alias_link.is_symlink() and alias_link.resolve() == profile.resolve():
+                alias_link.unlink()
+        if moved_source and profile.exists():
+            profile.rename(source)
+        if moved_destination and archived_path and archived_path.exists():
+            archived_path.rename(destination)
+        if registry_existed:
+            save_registry(root, original_registry)
+        elif registry_path.exists():
+            registry_path.unlink()
+        raise
+
+    return {
+        "account_id": account_id,
+        "old_alias": old_alias,
+        "new_alias": new_alias,
+        "primary_alias": new_alias,
+        "profile_dir": str(profile),
+        "quarantined_profile": str(archived_path) if archived_path else None,
+    }
+
+
 def rename_alias(root: Path, old_alias: str, new_alias: str, quarantine_existing: bool) -> dict[str, object]:
     validate_alias(old_alias)
     validate_alias(new_alias)
@@ -579,13 +679,15 @@ def rename_alias(root: Path, old_alias: str, new_alias: str, quarantine_existing
         registry = load_registry(root)
         account_id = registry["aliases"].get(old_alias)
         if not account_id:
-            raise ValueError(f"source alias {old_alias!r} is not registered")
+            return rename_legacy_alias(root, registry, old_alias, new_alias, quarantine_existing)
+
         existing_id = registry["aliases"].get(new_alias)
         if existing_id and existing_id != account_id and not quarantine_existing:
             raise ValueError(
                 f"destination alias {new_alias!r} already belongs to account ID {existing_id}; "
                 "pass --quarantine-existing to preserve and reassign its existing profile"
             )
+
         record = account_record(registry, account_id)
         service_aliases = set(record["aliases"]) | {old_alias, new_alias}
         active_services = [alias for alias in sorted(service_aliases) if service_is_active(alias)]
@@ -604,14 +706,17 @@ def rename_alias(root: Path, old_alias: str, new_alias: str, quarantine_existing
             )
         if source_alias_path.is_symlink() and source_alias_path.resolve() != profile.resolve():
             raise ValueError(f"source alias path {source_alias_path} points to a different profile")
-        secure_profile(profile)
-        previous_primary = record.get("primary_alias")
+        if not profile.is_dir():
+            raise ValueError(f"canonical profile for alias {old_alias!r} is missing: {profile}")
+
         destination = root / new_alias
-        quarantined: str | None = None
-        reassigned_archive: str | None = None
         existing_profile: Path | None = None
-        destination_archive: Path | None = None
         existing_record: AccountRecord | None = None
+        reassigned_archive: Path | None = None
+        destination_archive: Path | None = None
+        destination_symlink_target: str | None = None
+        destination_points_to_source = False
+        quarantined: str | None = None
 
         if existing_id and existing_id != account_id:
             existing_record = account_record(registry, existing_id)
@@ -624,23 +729,21 @@ def rename_alias(root: Path, old_alias: str, new_alias: str, quarantine_existing
             existing_profile = profile_path(root, existing_id)
             if existing_profile.exists():
                 archive = archive_directory(root)
-                archived_path = archive / (
+                reassigned_archive = archive / (
                     f"{new_alias}-profile-{existing_id}-"
                     f"{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}-{uuid.uuid4().hex[:8]}"
                 )
-                reassigned_archive = str(archived_path)
-                existing_record["archived_profile"] = reassigned_archive
-                existing_record["retired_at"] = timestamp()
-            existing_record["aliases"] = []
-            existing_record["primary_alias"] = None
-            existing_record["updated_at"] = timestamp()
-            registry["aliases"].pop(new_alias, None)
 
         if destination.is_symlink():
+            destination_symlink_target = os.readlink(destination)
             destination_target = destination.resolve()
-            if destination_target != profile.resolve() and not (existing_profile and destination_target == existing_profile.resolve()):
+            destination_points_to_source = destination_target == profile.resolve()
+            points_to_existing = existing_profile is not None and destination_target == existing_profile.resolve()
+            if not destination_points_to_source and not points_to_existing:
                 raise ValueError(f"destination alias path {destination} points to a different profile")
         elif destination.exists():
+            if not destination.is_dir():
+                raise ValueError(f"destination alias path {destination} exists but is not a profile directory")
             if not quarantine_existing:
                 raise ValueError(
                     f"destination alias path {destination} already contains a profile; "
@@ -652,31 +755,75 @@ def rename_alias(root: Path, old_alias: str, new_alias: str, quarantine_existing
             )
             quarantined = str(destination_archive)
 
+        registry_path = root / REGISTRY_FILENAME
+        registry_existed = registry_path.exists()
+        original_registry = json.loads(json.dumps(registry))
+        previous_primary = record.get("primary_alias")
+        removed_links: list[tuple[Path, str]] = []
+        moved_existing_profile = False
+        moved_destination = False
+        created_destination_link = False
+
+        if existing_id and existing_id != account_id and existing_record:
+            if reassigned_archive:
+                existing_record["archived_profile"] = str(reassigned_archive)
+                existing_record["retired_at"] = timestamp()
+            existing_record["aliases"] = []
+            existing_record["primary_alias"] = None
+            existing_record["updated_at"] = timestamp()
+            registry["aliases"].pop(new_alias, None)
+
         add_alias(registry, new_alias, account_id)
         record["primary_alias"] = new_alias
         record["updated_at"] = timestamp()
         if quarantined:
             record.setdefault("quarantined_profiles", []).append({"path": quarantined, "created_at": timestamp()})
-        save_registry(root, registry)
 
-        if reassigned_archive and existing_profile and existing_profile.exists():
-            existing_profile.rename(Path(reassigned_archive))
-            secure_profile(Path(reassigned_archive))
-        if destination_archive:
-            destination.rename(destination_archive)
-            secure_profile(destination_archive)
-        if destination.is_symlink() and destination.resolve() != profile.resolve():
-            destination.unlink()
-        if existing_id and existing_id != account_id and existing_record and existing_record.get("primary_alias"):
-            ensure_alias_link(root, existing_record["primary_alias"], existing_id)
-        for alias_to_remove in {old_alias, previous_primary}:
-            if not alias_to_remove:
-                continue
-            alias_path = root / alias_to_remove
-            if alias_path.is_symlink() and alias_path.resolve() == profile.resolve():
-                alias_path.unlink()
-        ensure_alias_link(root, new_alias, account_id)
-        save_registry(root, registry)
+        try:
+            if reassigned_archive and existing_profile and existing_profile.exists():
+                existing_profile.rename(reassigned_archive)
+                moved_existing_profile = True
+                secure_profile(reassigned_archive)
+
+            if destination_archive:
+                destination.rename(destination_archive)
+                moved_destination = True
+                secure_profile(destination_archive)
+
+            if destination.is_symlink() and not destination_points_to_source:
+                removed_links.append((destination, destination_symlink_target or str(existing_profile)))
+                destination.unlink()
+
+            for alias_to_remove in {old_alias, previous_primary}:
+                if not alias_to_remove or alias_to_remove == new_alias:
+                    continue
+                alias_path = root / alias_to_remove
+                if alias_path.is_symlink() and alias_path.resolve() == profile.resolve():
+                    removed_links.append((alias_path, os.readlink(alias_path)))
+                    alias_path.unlink()
+
+            if not destination_points_to_source:
+                ensure_alias_link(root, new_alias, account_id)
+                created_destination_link = True
+            save_registry(root, registry)
+        except BaseException:
+            if created_destination_link:
+                alias_link = root / new_alias
+                if alias_link.is_symlink() and alias_link.resolve() == profile.resolve():
+                    alias_link.unlink()
+            for link_path, target in reversed(removed_links):
+                if not link_path.exists() and not link_path.is_symlink():
+                    link_path.symlink_to(target, target_is_directory=True)
+            if moved_destination and destination_archive and destination_archive.exists():
+                destination_archive.rename(destination)
+            if moved_existing_profile and reassigned_archive and existing_profile and reassigned_archive.exists():
+                reassigned_archive.rename(existing_profile)
+            if registry_existed:
+                save_registry(root, original_registry)
+            elif registry_path.exists():
+                registry_path.unlink()
+            raise
+
         return {
             "account_id": account_id,
             "old_alias": old_alias,
@@ -684,7 +831,7 @@ def rename_alias(root: Path, old_alias: str, new_alias: str, quarantine_existing
             "primary_alias": new_alias,
             "profile_dir": str(profile),
             "quarantined_profile": quarantined,
-            "reassigned_profile_archive": reassigned_archive,
+            "reassigned_profile_archive": str(reassigned_archive) if reassigned_archive else None,
         }
 
 

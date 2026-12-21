@@ -201,6 +201,12 @@ printf '{"id_token_email":"active@example.com"}\n' > "$migration_root/active-leg
 printf 'original transcript\n' > "$migration_root/legacy/antigravity-cli/brain/conversation/.system_generated/logs/transcript.jsonl"
 dry_run="$(HOME="$test_home" PATH="$fake_bin:$PATH" AGY_ACCOUNTS_DIR="$migration_root" "$script" --migrate)"
 grep -Fq 'legacy@example.com' <<<"$dry_run"
+python3 - "$dry_run" <<'PY_DRY_RUN'
+import json, sys
+result = json.loads(sys.argv[1])
+assert "active-legacy" not in {item["alias"] for item in result["would_migrate"]}
+assert any(item["alias"] == "active-legacy" and "service is active" in item["reason"] for item in result["skipped"])
+PY_DRY_RUN
 [[ -d "$migration_root/legacy" && ! -L "$migration_root/legacy" ]]
 apply_out="$(HOME="$test_home" PATH="$fake_bin:$PATH" AGY_ACCOUNTS_DIR="$migration_root" "$script" --migrate --apply)"
 migrated_id="$(python3 -c 'import json,sys; print(json.load(sys.stdin)["migrated"][0]["account_id"])' <<<"$apply_out")"
@@ -213,12 +219,21 @@ if HOME="$test_home" PATH="$fake_bin:$PATH" AGY_ACCOUNTS_DIR="$migration_root" A
 fi
 [[ -d "$migration_root/active-legacy" && ! -L "$migration_root/active-legacy" ]]
 grep -Fxq 'original transcript' "$migration_root/accounts/$migrated_id/antigravity-cli/brain/conversation/.system_generated/logs/transcript.jsonl"
+second_apply="$(HOME="$test_home" PATH="$fake_bin:$PATH" AGY_ACCOUNTS_DIR="$migration_root" "$script" --migrate --apply)"
+python3 - "$second_apply" <<'PY_IDEMPOTENT'
+import json, sys
+assert json.loads(sys.argv[1])["migrated"] == []
+PY_IDEMPOTENT
 
 uncertain_root="$tmp_root/uncertain-accounts"
 for alias in safe-legacy uncertain; do
   mkdir -p "$uncertain_root/$alias/antigravity-cli/brain/$alias"
   printf '{"id_token_email":"%s@example.com"}\n' "$alias" > "$uncertain_root/$alias/antigravity-cli/antigravity-oauth-token"
 done
+if HOME="$test_home" PATH="$fake_bin:$PATH" AGY_ACCOUNTS_DIR="$uncertain_root" "$script" --migrate >/dev/null 2>&1; then
+  printf 'FAIL: dry-run must fail closed when a service state cannot be determined\n' >&2
+  exit 1
+fi
 if HOME="$test_home" PATH="$fake_bin:$PATH" AGY_ACCOUNTS_DIR="$uncertain_root" "$script" --migrate --apply >/dev/null 2>&1; then
   printf 'FAIL: migration must abort before moving profiles when any service state is unknown\n' >&2
   exit 1
@@ -226,6 +241,49 @@ fi
 [[ -d "$uncertain_root/safe-legacy" && ! -L "$uncertain_root/safe-legacy" ]]
 [[ -d "$uncertain_root/uncertain" && ! -L "$uncertain_root/uncertain" ]]
 [[ ! -e "$uncertain_root/accounts" ]]
+
+# An explicit legacy rename moves the original profile and archives the destination without merging.
+legacy_rename_root="$tmp_root/legacy-rename-accounts"
+mkdir -p "$legacy_rename_root/edu-gmail.com/antigravity-cli/brain/original/.system_generated/logs"
+mkdir -p "$legacy_rename_root/oyekunle-daniel-oluwaseun/antigravity-cli/brain/copied/.system_generated/logs"
+printf '{"id_token_email":"same@example.com"}\n' > "$legacy_rename_root/edu-gmail.com/antigravity-cli/antigravity-oauth-token"
+printf '{"id_token_email":"same@example.com"}\n' > "$legacy_rename_root/oyekunle-daniel-oluwaseun/antigravity-cli/antigravity-oauth-token-unified"
+printf 'original history\n' > "$legacy_rename_root/edu-gmail.com/antigravity-cli/brain/original/.system_generated/logs/transcript.jsonl"
+printf 'copied history\n' > "$legacy_rename_root/oyekunle-daniel-oluwaseun/antigravity-cli/brain/copied/.system_generated/logs/transcript.jsonl"
+legacy_rename_out="$(HOME="$test_home" PATH="$fake_bin:$PATH" AGY_ACCOUNTS_DIR="$legacy_rename_root" "$script" --rename edu-gmail.com oyekunle-daniel-oluwaseun --quarantine-existing)"
+legacy_id="$(python3 -c 'import json,sys; print(json.load(sys.stdin)["account_id"])' <<<"$legacy_rename_out")"
+legacy_archive="$(python3 -c 'import json,sys; print(json.load(sys.stdin)["quarantined_profile"])' <<<"$legacy_rename_out")"
+[[ ! -e "$legacy_rename_root/edu-gmail.com" ]]
+[[ -L "$legacy_rename_root/oyekunle-daniel-oluwaseun" ]]
+grep -Fxq 'original history' "$legacy_rename_root/accounts/$legacy_id/antigravity-cli/brain/original/.system_generated/logs/transcript.jsonl"
+grep -Fxq 'copied history' "$legacy_archive/antigravity-cli/brain/copied/.system_generated/logs/transcript.jsonl"
+legacy_old_resolution="$(HOME="$test_home" AGY_ACCOUNTS_DIR="$legacy_rename_root" "$script" --resolve edu-gmail.com)"
+legacy_new_resolution="$(HOME="$test_home" AGY_ACCOUNTS_DIR="$legacy_rename_root" "$script" --resolve oyekunle-daniel-oluwaseun)"
+python3 - "$legacy_old_resolution" "$legacy_new_resolution" "$legacy_id" <<'PY_RESOLVE'
+import json, sys
+old, new = (json.loads(value) for value in sys.argv[1:3])
+account_id = sys.argv[3]
+assert old["account_id"] == new["account_id"] == account_id
+assert old["primary_alias"] == new["primary_alias"] == "oyekunle-daniel-oluwaseun"
+assert set(old["aliases"]) == {"edu-gmail.com", "oyekunle-daniel-oluwaseun"}
+PY_RESOLVE
+legacy_old_out="$(HOME="$test_home" PATH="$fake_bin:$PATH" AGY_ACCOUNTS_DIR="$legacy_rename_root" AGY_BIN="$fake_agy" "$script" edu-gmail.com --version)"
+grep -Fxq "AGY_ACCOUNT_ID=$legacy_id" <<<"$legacy_old_out"
+legacy_rename_repeat="$(HOME="$test_home" PATH="$fake_bin:$PATH" AGY_ACCOUNTS_DIR="$legacy_rename_root" "$script" --rename edu-gmail.com oyekunle-daniel-oluwaseun --quarantine-existing)"
+[[ "$(python3 -c 'import json,sys; print(json.load(sys.stdin)["account_id"])' <<<"$legacy_rename_repeat")" == "$legacy_id" ]]
+[[ "$(python3 -c 'import json,sys; print(json.load(sys.stdin)["quarantined_profile"])' <<<"$legacy_rename_repeat")" == "None" ]]
+
+# A non-directory destination is rejected without moving either path.
+file_destination_root="$tmp_root/file-destination-accounts"
+mkdir -p "$file_destination_root/original/antigravity-cli"
+printf '{"id_token_email":"file@example.com"}\n' > "$file_destination_root/original/antigravity-cli/antigravity-oauth-token"
+printf 'not a profile directory\n' > "$file_destination_root/new-alias"
+if HOME="$test_home" PATH="$fake_bin:$PATH" AGY_ACCOUNTS_DIR="$file_destination_root" "$script" --rename original new-alias --quarantine-existing >/dev/null 2>&1; then
+  printf 'FAIL: rename must reject a non-directory destination\n' >&2
+  exit 1
+fi
+[[ -d "$file_destination_root/original" && -f "$file_destination_root/new-alias" ]]
+[[ ! -e "$file_destination_root/registry.json" ]]
 
 # Duplicate emails are not merged; an explicit alias rename quarantines the other profile.
 rename_root="$tmp_root/rename-accounts"

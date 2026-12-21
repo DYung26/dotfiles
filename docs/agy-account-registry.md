@@ -55,13 +55,13 @@ For compatibility with tools that still scan `~/.agy-accounts/<alias>/antigravit
 - `agy-acct --resolve <alias>` prints JSON containing `account_id`, `account_id_type`, `profile_dir`, `cli_dir`, `config_dir`, `primary_alias`, `aliases`, `email`, and `authenticated`. This is the supported machine-readable resolver for other tools.
 - `agy-acct --list` lists aliases and their canonical account IDs.
 - `agy-acct --migrate` previews migration of eligible legacy alias directories; `--migrate --apply` performs it.
-- `agy-acct --rename <old-alias> <new-alias> --quarantine-existing` changes the primary alias and preserves any conflicting destination profile in `archive/` rather than merging it. It refuses to run while any remote-control service for any alias on that account is active; close direct Antigravity CLI sessions too.
+- `agy-acct --rename <old-alias> <new-alias> --quarantine-existing` changes the primary alias and preserves any conflicting destination profile in `archive/` rather than merging it. It also supports an explicit rename from an unregistered legacy alias (including before the first registry exists): the old legacy profile is moved to its UUID path, the destination legacy profile is archived intact, both aliases are mapped to the same UUID, and only the new primary alias receives a compatibility symlink. It refuses to run while any remote-control service for any alias on that account is active; close direct Antigravity CLI sessions too.
 
 Inside the Antigravity process:
 
 - `AGY_ACCOUNT` remains the selected alias for compatibility and session ownership.
 - `AGY_ACCOUNT_ID` is the canonical local UUID (`default` for the separate default profile).
-- `AGY_ACCOUNT_PROFILE_DIR` is the canonical profile directory.
+- `AGY_ACCOUNT_PROFILE_DIR` is the canonical profile directory (the default account exposes its existing `~/.gemini/antigravity-cli` directory).
 - `AGY_ACCOUNTS_DIR` is the registry root.
 
 Systemd instance names such as `agy-remote-control@<alias>.service` remain alias-based (and are escaped with `systemd-escape` when an alias contains special characters). The unit uses `%I` so `agy-acct` receives the original, unescaped alias. The wrapper resolves the canonical profile. Changing an alias does not require changing the storage identity. After a primary-alias rename, switch the service instance separately: disable the old alias unit and enable/start the new alias unit once the profile rename is complete.

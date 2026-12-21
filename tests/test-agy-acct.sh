@@ -76,7 +76,7 @@ cat > "$fake_bin/systemctl" <<'FAKE_SYSTEMCTL'
 [[ "$1" == "--user" && "$2" == "is-active" && "$3" == "--quiet" ]] || exit 2
 case "$4" in
   agy-remote-control@uncertain.service) exit 1 ;;
-  agy-remote-control@default.service|agy-remote-control@alpha.service|agy-remote-control@beta.service|agy-remote-control@active-legacy.service|agy-remote-control@legacy-hyphen.service|agy-remote-control@secondary.service|agy-remote-control@daniel\\x40dyung.me.service) exit 0 ;;
+  agy-remote-control@default.service|agy-remote-control@alpha.service|agy-remote-control@beta.service|agy-remote-control@active-legacy.service|agy-remote-control@legacy-hyphen.service|agy-remote-control@escaped\\x2dlegacy.service|agy-remote-control@secondary.service|agy-remote-control@daniel\\x40dyung.me.service) exit 0 ;;
   *) exit 3 ;;
 esac
 FAKE_SYSTEMCTL
@@ -175,6 +175,9 @@ grep -Fq 'Daemon status: active (systemd: agy-remote-control@daniel\x40dyung.me.
 hyphen_out="$(run_agy legacy-hyphen --version)"
 hyphen_status="$(HOME="$test_home" PATH="$fake_bin:$PATH" AGY_ACCOUNTS_DIR="$accounts_dir" AGY_BIN="$fake_agy" "$script" legacy-hyphen remote-control status)"
 grep -Fq 'Daemon status: active (systemd: agy-remote-control@legacy-hyphen.service)' <<<"$hyphen_status"
+escaped_hyphen_out="$(run_agy escaped-legacy --version)"
+escaped_hyphen_status="$(HOME="$test_home" PATH="$fake_bin:$PATH" AGY_ACCOUNTS_DIR="$accounts_dir" AGY_BIN="$fake_agy" "$script" escaped-legacy remote-control status)"
+grep -Fq 'Daemon status: active (systemd: agy-remote-control@escaped\x2dlegacy.service)' <<<"$escaped_hyphen_status"
 [[ -L "$accounts_dir/beta" ]]
 [[ "$(cat "$accounts_dir/accounts/$beta_id/antigravity-cli/antigravity-oauth-token")" == *'beta@example.com'* ]]
 [[ "$(cat "$accounts_dir/accounts/$beta_id/config/config.json")" == '{"account":"beta"}' ]]
@@ -204,8 +207,10 @@ grep -Eq '^gamma[[:space:]]+legacy/unregistered[[:space:]]+email unknown[[:space
 migration_root="$tmp_root/migration-accounts"
 mkdir -p "$migration_root/legacy/antigravity-cli/brain/conversation/.system_generated/logs"
 mkdir -p "$migration_root/active-legacy/antigravity-cli/brain/active/.system_generated/logs"
+mkdir -p "$migration_root/escaped-legacy/antigravity-cli/brain/escaped/.system_generated/logs"
 printf '{"id_token_email":"legacy@example.com"}\n' > "$migration_root/legacy/antigravity-cli/antigravity-oauth-token"
 printf '{"id_token_email":"active@example.com"}\n' > "$migration_root/active-legacy/antigravity-cli/antigravity-oauth-token"
+printf '{"id_token_email":"escaped@example.com"}\n' > "$migration_root/escaped-legacy/antigravity-cli/antigravity-oauth-token"
 printf 'original transcript\n' > "$migration_root/legacy/antigravity-cli/brain/conversation/.system_generated/logs/transcript.jsonl"
 dry_run="$(HOME="$test_home" PATH="$fake_bin:$PATH" AGY_ACCOUNTS_DIR="$migration_root" "$script" --migrate)"
 grep -Fq 'legacy@example.com' <<<"$dry_run"
@@ -214,6 +219,8 @@ import json, sys
 result = json.loads(sys.argv[1])
 assert "active-legacy" not in {item["alias"] for item in result["would_migrate"]}
 assert any(item["alias"] == "active-legacy" and "service is active" in item["reason"] for item in result["skipped"])
+assert "escaped-legacy" not in {item["alias"] for item in result["would_migrate"]}
+assert any(item["alias"] == "escaped-legacy" and "service is active" in item["reason"] for item in result["skipped"])
 PY_DRY_RUN
 [[ -d "$migration_root/legacy" && ! -L "$migration_root/legacy" ]]
 apply_out="$(HOME="$test_home" PATH="$fake_bin:$PATH" AGY_ACCOUNTS_DIR="$migration_root" "$script" --migrate --apply)"

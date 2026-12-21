@@ -64,7 +64,7 @@ Inside the Antigravity process:
 - `AGY_ACCOUNT_PROFILE_DIR` is the canonical profile directory (the default account exposes its existing `~/.gemini/antigravity-cli` directory).
 - `AGY_ACCOUNTS_DIR` is the registry root.
 
-Systemd instance names such as `agy-remote-control@<alias>.service` remain alias-based. Safe legacy aliases (`[A-Za-z0-9._-]+`) retain their literal unit names for compatibility with already-enabled services; aliases containing other supported characters are escaped with `systemd-escape`. The unit uses `%i` so `agy-acct` receives the escaped instance for special aliases and decodes its `\xNN` sequences, while old hyphenated instances still arrive unchanged. Changing an alias does not change the storage identity. After a primary-alias rename, switch the service instance separately: disable the old alias unit and enable/start the new alias unit once the profile rename is complete.
+Systemd instance names such as `agy-remote-control@<alias>.service` remain alias-based. Safe legacy aliases (`[A-Za-z0-9._-]+`) retain their literal unit names for compatibility with already-enabled services; aliases containing other supported characters are escaped with `systemd-escape`. The unit uses `%i` so `agy-acct` receives the escaped instance for special aliases and decodes its `\xNN` sequences, while old hyphenated instances still arrive unchanged. Migration/rename guards check both literal and escaped service names for safe aliases until older instances have been retired. Changing an alias does not change the storage identity. After a primary-alias rename, switch the service instance separately: disable the old alias unit and enable/start the new alias unit once the profile rename is complete.
 
 ## Migration and collision safety
 

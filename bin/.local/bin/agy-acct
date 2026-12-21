@@ -114,14 +114,31 @@ fi
 
 systemd_service_name() {
   local alias="$1"
+  local legacy_service="" escaped_service=""
   if [[ "$alias" =~ ^[A-Za-z0-9._-]+$ ]]; then
-    printf 'agy-remote-control@%s.service\n' "$alias"
-  elif command -v systemd-escape >/dev/null 2>&1; then
-    systemd-escape --template=agy-remote-control@.service "$alias"
-  else
+    legacy_service="agy-remote-control@${alias}.service"
+  fi
+  if command -v systemd-escape >/dev/null 2>&1; then
+    escaped_service="$(systemd-escape --template=agy-remote-control@.service "$alias")"
+  elif [[ -z "$legacy_service" ]]; then
     printf 'agy-acct: systemd-escape is required for alias %s\n' "$alias" >&2
     return 1
   fi
+
+  if [[ -n "$legacy_service" ]]; then
+    if command -v systemctl >/dev/null 2>&1 && systemctl --user is-active --quiet "$legacy_service"; then
+      printf '%s\n' "$legacy_service"
+      return
+    fi
+    if [[ -n "$escaped_service" ]] && command -v systemctl >/dev/null 2>&1 && systemctl --user is-active --quiet "$escaped_service"; then
+      printf '%s\n' "$escaped_service"
+      return
+    fi
+    printf '%s\n' "$legacy_service"
+    return
+  fi
+
+  printf '%s\n' "$escaped_service"
 }
 
 render_remote_control_status() {

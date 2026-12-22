@@ -1,32 +1,35 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
+accounts_dir="$(realpath -m -- "${AGY_ACCOUNTS_DIR:-$HOME/.agy-accounts}")"
+target_cli_dir="$HOME/.gemini/antigravity-cli"
+target_config_dir="$HOME/.gemini/config"
+script_path="$(readlink -f -- "${BASH_SOURCE[0]}")"
+script_dir="$(cd -- "$(dirname -- "$script_path")" && pwd)"
+registry_tool="$script_dir/agy-acct-registry"
+
 usage() {
   cat <<'EOF'
 Usage:
-  agy-acct <account> [agy args...]
+  agy-acct <account-alias> [agy args...]
   agy-acct default [agy args...]
   agy-acct --list
+  agy-acct --resolve <account-alias>
+  agy-acct --migrate [--apply]
+  agy-acct --rename <old-alias> <new-alias> [--quarantine-existing]
   agy-acct --help
 
-Run Antigravity CLI (agy) with an isolated account directory while keeping
-$HOME unchanged for agy and all subprocesses.
+Run Antigravity CLI (agy) with an isolated profile. Account aliases are
+resolved through ~/.agy-accounts/registry.json to a stable local account ID;
+profile data is stored under ~/.agy-accounts/accounts/<account-id>/.
 
-Uses bubblewrap (bwrap) to bind-mount:
-  ${AGY_ACCOUNTS_DIR:-$HOME/.agy-accounts}/<account>/antigravity-cli
-onto:
-  $HOME/.gemini/antigravity-cli
+The legacy ~/.agy-accounts/<primary-alias> path is retained as a compatibility
+symlink for tools that have not yet switched to the account registry.
 
-and isolates $HOME/.gemini/config/config.json per account (for per-account
-cliRemoteControlHostname) while keeping mcp_config.json, plugins/, and
-projects/ shared with the host.
+Systemd service instances and AGY_ACCOUNT continue to use the alias. The
+resolved account ID is exposed as AGY_ACCOUNT_ID.
 
-Unsets DBUS_SESSION_BUS_ADDRESS for named accounts so each account stores its
-OAuth token inside its own isolated directory instead of colliding in the
-shared keyring.
-
-Passing "default" as <account> runs agy directly against the default profile
-(without bwrap or unsetting DBUS_SESSION_BUS_ADDRESS).
+Passing "default" runs agy directly against ~/.gemini/antigravity-cli.
 
 Environment overrides:
   AGY_ACCOUNTS_DIR  Base directory for account profiles (default: ~/.agy-accounts)
@@ -34,34 +37,25 @@ Environment overrides:
 EOF
 }
 
-accounts_dir="${AGY_ACCOUNTS_DIR:-$HOME/.agy-accounts}"
-target_cli_dir="$HOME/.gemini/antigravity-cli"
-target_config_dir="$HOME/.gemini/config"
-
-list_accounts() {
-  if [[ ! -d "$accounts_dir" ]]; then
-    printf 'No accounts found in %s\n' "$accounts_dir"
-    return 0
+decode_systemd_instance() {
+  local value="$1"
+  if [[ "$value" == *'\x'* ]]; then
+    python3 -c 'import re,sys; print(re.sub(r"\\x([0-9a-fA-F]{2})", lambda m: chr(int(m.group(1), 16)), sys.argv[1]), end="")' "$value"
+  else
+    printf '%s' "$value"
   fi
+}
 
-  local found=0
-  local entry name token_file status
-  for entry in "$accounts_dir"/*; do
-    [[ -d "$entry" ]] || continue
-    found=1
-    name="$(basename -- "$entry")"
-    token_file="$entry/antigravity-cli/antigravity-oauth-token"
-    if [[ -s "$token_file" ]]; then
-      status="authenticated"
-    else
-      status="not signed in"
-    fi
-    printf '%-20s %s\n' "$name" "$status"
-  done
-
-  if [[ "$found" -eq 0 ]]; then
-    printf 'No accounts found in %s\n' "$accounts_dir"
+registry() {
+  if [[ ! -f "$registry_tool" ]]; then
+    printf 'agy-acct: account registry helper not found: %s\n' "$registry_tool" >&2
+    exit 1
   fi
+  if ! command -v python3 >/dev/null 2>&1; then
+    printf 'agy-acct: python3 is required for account registry management\n' >&2
+    exit 1
+  fi
+  python3 "$registry_tool" --accounts-dir "$accounts_dir" "$@"
 }
 
 if [[ $# -eq 0 ]]; then
@@ -75,18 +69,31 @@ case "$1" in
     exit 0
     ;;
   -l|--list)
-    list_accounts
-    exit 0
+    registry list
+    exit $?
+    ;;
+  --resolve)
+    [[ $# -eq 2 ]] || { usage >&2; exit 2; }
+    registry resolve "$(decode_systemd_instance "$2")"
+    exit $?
+    ;;
+  --migrate)
+    shift
+    registry migrate "$@"
+    exit $?
+    ;;
+  --rename)
+    [[ $# -ge 3 ]] || { usage >&2; exit 2; }
+    old_alias="$(decode_systemd_instance "$2")"
+    new_alias="$(decode_systemd_instance "$3")"
+    shift 3
+    registry rename "$old_alias" "$new_alias" "$@"
+    exit $?
     ;;
 esac
 
-account="$1"
+account="$(decode_systemd_instance "$1")"
 shift
-
-if [[ ! "$account" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
-  printf 'agy-acct: invalid account name %q (use letters, digits, ., _, -)\n' "$account" >&2
-  exit 2
-fi
 
 agy_bin="${AGY_BIN:-}"
 if [[ -z "$agy_bin" ]]; then
@@ -105,8 +112,67 @@ if [[ ! -x "$agy_bin" ]]; then
   exit 1
 fi
 
+systemd_service_name() {
+  local alias="$1"
+  local legacy_service="" escaped_service=""
+  if [[ "$alias" =~ ^[A-Za-z0-9._-]+$ ]]; then
+    legacy_service="agy-remote-control@${alias}.service"
+  fi
+  if command -v systemd-escape >/dev/null 2>&1; then
+    escaped_service="$(systemd-escape --template=agy-remote-control@.service "$alias")"
+  elif [[ -z "$legacy_service" ]]; then
+    printf 'agy-acct: systemd-escape is required for alias %s\n' "$alias" >&2
+    return 1
+  fi
+
+  if [[ -n "$legacy_service" ]]; then
+    if command -v systemctl >/dev/null 2>&1 && systemctl --user is-active --quiet "$legacy_service"; then
+      printf '%s\n' "$legacy_service"
+      return
+    fi
+    if [[ -n "$escaped_service" ]] && command -v systemctl >/dev/null 2>&1 && systemctl --user is-active --quiet "$escaped_service"; then
+      printf '%s\n' "$escaped_service"
+      return
+    fi
+    printf '%s\n' "$legacy_service"
+    return
+  fi
+
+  printf '%s\n' "$escaped_service"
+}
+
+render_remote_control_status() {
+  local service="$1"
+  local output="$2"
+
+  if systemctl --user is-active --quiet "$service" && [[ "$output" == *"Daemon status: inactive"* ]]; then
+    while IFS= read -r line; do
+      case "$line" in
+        "Daemon status:"*) printf 'Daemon status: active (systemd: %s)\n' "$service" ;;
+        "Check logs with: journalctl --user -u antigravity-cli-daemon.service"*) ;;
+        *) printf '%s\n' "$line" ;;
+      esac
+    done <<< "$output"
+  else
+    printf '%s\n' "$output"
+  fi
+}
+
 if [[ "$account" == "default" ]]; then
   export AGY_ACCOUNT="default"
+  export AGY_ACCOUNT_ID="default"
+  export AGY_ACCOUNT_PROFILE_DIR="$target_cli_dir"
+  export AGY_ACCOUNTS_DIR="$accounts_dir"
+  if [[ "${1:-}" == "remote-control" && "${2:-}" == "status" ]]; then
+    service="$(systemd_service_name default)"
+    if output=$("$agy_bin" "$@" 2>&1); then
+      status=0
+    else
+      status=$?
+    fi
+    render_remote_control_status "$service" "$output"
+    exit "$status"
+  fi
   exec "$agy_bin" "$@"
 fi
 
@@ -115,15 +181,40 @@ if ! command -v bwrap >/dev/null 2>&1; then
   exit 1
 fi
 
-acct_root="$accounts_dir/$account"
+resolution="$(registry ensure "$account")" || exit $?
+mapfile -t account_info < <(
+  python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["account_id"]); print(d["profile_dir"]); print(d["primary_alias"] or "")' <<<"$resolution"
+)
+if [[ "${#account_info[@]}" -ne 3 ]]; then
+  printf 'agy-acct: account registry returned an invalid profile resolution for %s\n' "$account" >&2
+  exit 1
+fi
+account_id="${account_info[0]}"
+acct_root="${account_info[1]}"
 acct_cli_dir="$acct_root/antigravity-cli"
 acct_config_dir="$acct_root/config"
+
+refresh_account_metadata() {
+  local command_status=$?
+  trap - EXIT
+  if ! registry refresh "$account" >/dev/null; then
+    printf 'agy-acct: could not refresh account metadata for alias %s\n' "$account" >&2
+  fi
+  exit "$command_status"
+}
+trap refresh_account_metadata EXIT
+
+case "$acct_root" in
+  "$accounts_dir"/accounts/*) ;;
+  *)
+    printf 'agy-acct: registry resolved %s outside the canonical accounts directory: %s\n' "$account" "$acct_root" >&2
+    exit 1
+    ;;
+esac
 
 mkdir -p "$acct_cli_dir" "$acct_config_dir" "$target_cli_dir" "$target_config_dir"
 chmod 700 "$acct_root" "$acct_cli_dir" "$acct_config_dir"
 
-# Seed per-account config.json once from the host config without carrying over
-# the host's cliRemoteControlHostname so each account gets its own instance name.
 if [[ ! -f "$acct_config_dir/config.json" && -f "$target_config_dir/config.json" ]]; then
   if command -v jq >/dev/null 2>&1; then
     jq 'del(.userSettings.cliRemoteControlHostname, .cliRemoteControlHostname)' \
@@ -140,7 +231,6 @@ bwrap_args=(
   --bind "$acct_config_dir" "$target_config_dir"
 )
 
-# Keep shared ~/.gemini/config entries visible inside the isolated config mount.
 for shared_dir in plugins projects; do
   if [[ -d "$target_config_dir/$shared_dir" ]]; then
     mkdir -p "$acct_config_dir/$shared_dir"
@@ -153,8 +243,31 @@ if [[ -f "$target_config_dir/mcp_config.json" ]]; then
   bwrap_args+=(--bind "$target_config_dir/mcp_config.json" "$target_config_dir/mcp_config.json")
 fi
 
-exec bwrap \
+if [[ "${1:-}" == "remote-control" && "${2:-}" == "status" ]]; then
+  service="$(systemd_service_name "$account")"
+  if output="$(
+    bwrap \
+      "${bwrap_args[@]}" \
+      --unsetenv DBUS_SESSION_BUS_ADDRESS \
+      --setenv AGY_ACCOUNT "$account" \
+      --setenv AGY_ACCOUNT_ID "$account_id" \
+      --setenv AGY_ACCOUNT_PROFILE_DIR "$acct_root" \
+      --setenv AGY_ACCOUNTS_DIR "$accounts_dir" \
+      -- "$agy_bin" "$@" 2>&1
+  )"; then
+    status=0
+  else
+    status=$?
+  fi
+  render_remote_control_status "$service" "$output"
+  exit "$status"
+fi
+
+bwrap \
   "${bwrap_args[@]}" \
   --unsetenv DBUS_SESSION_BUS_ADDRESS \
   --setenv AGY_ACCOUNT "$account" \
+  --setenv AGY_ACCOUNT_ID "$account_id" \
+  --setenv AGY_ACCOUNT_PROFILE_DIR "$acct_root" \
+  --setenv AGY_ACCOUNTS_DIR "$accounts_dir" \
   -- "$agy_bin" "$@"

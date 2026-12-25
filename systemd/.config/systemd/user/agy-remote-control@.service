@@ -8,7 +8,7 @@ StartLimitIntervalSec=0
 Type=simple
 WorkingDirectory=%h
 Environment=PATH=%h/.local/bin:%h/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-ExecStart=%h/.local/bin/agy-acct %i remote-control serve
+ExecStart=%h/.local/bin/agentseat remote serve agy %i
 Restart=on-failure
 RestartSec=10s
 RestartPreventExitStatus=3

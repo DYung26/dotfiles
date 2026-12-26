@@ -1,0 +1,3 @@
+# Legacy agy-acct scripts are kept in-repo for reference; replaced by agentseat.
+^/\.local/bin/agy-acct$
+^/\.local/bin/agy-acct-registry$

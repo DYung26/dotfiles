@@ -384,8 +384,8 @@ grep -Fq 'Daemon status: active (systemd: agy-remote-control@alpha.service)' <<<
 ! grep -Fq 'antigravity-cli-daemon.service' <<<"$alpha_status"
 grep -Fq 'Signed in as: fake@example.com' <<<"$alpha_status"
 
-# The systemd template intentionally retains alias-based instance names.
-grep -Fq 'ExecStart=%h/.local/bin/agy-acct %i remote-control serve' "$unit"
+# The systemd template intentionally retains alias-based instance names while delegating to agentseat.
+grep -Fq 'ExecStart=%h/.local/bin/agentseat remote serve agy %i' "$unit"
 if command -v systemd-analyze >/dev/null 2>&1; then
   systemd-analyze verify "$unit" >/dev/null
 fi

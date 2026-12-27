@@ -4,7 +4,7 @@ import socket
 import socketserver
 import threading
 
-GATEWAY = os.environ.get("MT5_MCP_GATEWAY_HOST", "172.20.0.1")
+GATEWAY = os.environ.get("MT5_MCP_GATEWAY_HOST", "172.17.0.1")
 MAPPINGS = {
     int(os.environ.get("MT5_MCP_GATEWAY_PORT_1", "22345")): int(os.environ.get("MT5_MCP_TARGET_PORT_1", "22345")),
     int(os.environ.get("MT5_MCP_GATEWAY_PORT_2", "22346")): int(os.environ.get("MT5_MCP_TARGET_PORT_2", "22346")),

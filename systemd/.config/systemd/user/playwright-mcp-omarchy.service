@@ -1,0 +1,19 @@
+[Unit]
+Description=Playwright MCP server for Omarchy EchoProfile browser
+Requires=echoprofile-omarchy-cdp-tunnel.service
+After=network-online.target echoprofile-omarchy-cdp-tunnel.service
+PartOf=echoprofile-omarchy-cdp-tunnel.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+EnvironmentFile=%h/.config/dotfiles/systemd/systemd.env.common
+EnvironmentFile=%h/.config/dotfiles/systemd/systemd.env
+ExecStart=%h/Projects/dotfiles/systemd/bin/playwright-mcp omarchy
+Restart=on-failure
+RestartSec=5
+KillMode=process
+TimeoutStopSec=10
+
+[Install]
+WantedBy=default.target

@@ -1,21 +1,66 @@
 #!/usr/bin/env bash
 set -euo pipefail
+
 mode=${1:-main}
-if [[ $mode == laptop ]]; then prefix=PLAYWRIGHT_MCP_LAPTOP; else prefix=PLAYWRIGHT_MCP; fi
+if [[ ! $mode =~ ^[a-z0-9-]+$ ]]; then
+  printf 'Invalid Playwright MCP target: %s\n' "$mode" >&2
+  exit 2
+fi
+
+if [[ $mode == main ]]; then
+  prefix=PLAYWRIGHT_MCP
+else
+  normalized_mode=${mode//-/_}
+  prefix=PLAYWRIGHT_MCP_${normalized_mode^^}
+fi
+
 getenv() {
   local key=${prefix}_$1
   printf '%s' "${!key:-}"
 }
+
 endpoint=$(getenv CDP_ENDPOINT)
 port=$(getenv PORT)
 host=$(getenv HOST)
 allowed_hosts=$(getenv ALLOWED_HOSTS)
+extension_mode=$(getenv EXTENSION)
+browser=$(getenv BROWSER)
+user_data_dir=$(getenv USER_DATA_DIR)
+profile_dir_name=$(getenv PROFILE_DIR_NAME)
+shared_context=$(getenv SHARED_BROWSER_CONTEXT)
+background=$(getenv BACKGROUND)
+
 args=()
-[[ -z $endpoint ]] || args+=(--cdp-endpoint="$endpoint")
-[[ -n $endpoint ]] || args+=(--browser=chromium)
 [[ -z $port ]] || args+=(--port="$port")
 [[ -z $host ]] || args+=(--host="$host")
 [[ -z $allowed_hosts ]] || args+=(--allowed-hosts="$allowed_hosts")
+
+case "$extension_mode" in
+  1|true|yes)
+    if [[ -n $endpoint ]]; then
+      printf 'Playwright MCP target %s cannot combine EXTENSION mode with CDP_ENDPOINT.\n' "$mode" >&2
+      exit 2
+    fi
+    if [[ -z ${PLAYWRIGHT_MCP_EXTENSION_TOKEN:-} ]]; then
+      printf 'Refusing interactive Playwright Extension approval for target %s. Set PLAYWRIGHT_MCP_EXTENSION_TOKEN in its local secret file first.\n' "$mode" >&2
+      exit 78
+    fi
+    args+=(--extension --browser="${browser:-chromium}")
+    [[ -z $user_data_dir ]] || args+=(--user-data-dir="$user_data_dir")
+    [[ -z $profile_dir_name ]] || args+=(--profile-dir-name="$profile_dir_name")
+    case "$background" in 1|true|yes) args+=(--background) ;; esac
+    ;;
+  *)
+    if [[ -n $endpoint ]]; then
+      args+=(--cdp-endpoint="$endpoint")
+    else
+      args+=(--browser="${browser:-chromium}")
+    fi
+    ;;
+esac
+
+case "$shared_context" in 1|true|yes) args+=(--shared-browser-context) ;; esac
+
 if [[ -n ${PLAYWRIGHT_MCP_NODE_BIN:-} && -n ${PLAYWRIGHT_MCP_CLI:-} ]]; then
   exec "$PLAYWRIGHT_MCP_NODE_BIN" "$PLAYWRIGHT_MCP_CLI" "${args[@]}"
 fi

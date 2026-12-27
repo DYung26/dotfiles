@@ -4,6 +4,32 @@ This repository is the source of truth for personal workstation, server, and dev
 
 The repository lives under `~/Projects/dotfiles`, not directly in the home directory. Always pass an explicit Stow target.
 
+## One-command host bootstrap
+
+To set up a new host (Contabo VPS, Arch, Omarchy, Ubuntu, or Windows Git Bash) in one command:
+
+```sh
+# 1. Check auto-detected OS/device profile and preview without changing files
+./scripts/bootstrap-host.sh --detect
+./scripts/bootstrap-host.sh --dry-run
+
+# 2. Install GNU Stow if missing, back up any conflicting stock files (never --adopt), stow packages, and select the systemd profile
+./scripts/bootstrap-host.sh --install-deps --backup-conflicts
+
+# Optional: override profile explicitly, enable specific user units, or also stow root /etc/systemd/system drop-ins
+./scripts/bootstrap-host.sh --profile windows --backup-conflicts
+./scripts/bootstrap-host.sh --profile vps --backup-conflicts --with-root-systemd --enable-services gpg-agent-start.service
+```
+
+Supported profiles: `auto` (default), `vps`, `arch`, `omarchy`, `ubuntu`, `windows`. Systemd units are **stowed only** by default (never auto-enabled/started) so host-specific services are only turned on when their binaries and local secrets exist.
+
+### Multi-OS & device layering convention
+
+1. **Shared-first:** OS-agnostic configs (`git`, `ssh`, `nvim`, `tmux`, `bin`, `gh`) live in a single shared package stowed across hosts.
+2. **Layer overrides before duplicating:** When an app supports drop-ins or profile files, keep one shared base plus a small per-device override (e.g., `systemd.env.common` + `systemd.env.<device>`, `config.<device>.yml`).
+3. **Separate package only when mutually exclusive or OS-incompatible:** `bash-droplet`, `bash-archlinux`, `bash-ubuntu`, and `bash-git-bash` (only one per host; Omarchy keeps its native shell), `hyprland` (Omarchy), and `windows/` (Windows PowerShell/Task Scheduler helpers).
+4. **Generic vs project-owned dotfiles:** This repository owns generic OS/shell/editor/shared-infra configs. Standalone personal projects (`maestro`, `aisp`, `chronix`, `burst`, `pulse`, etc.) own and stow their own dotfiles from their own repositories (with secrets gitignored via `.git/info/exclude`). Multi-repo organization workspaces (e.g., `shaare`) are the documented exception.
+
 ## Non-negotiable workflow
 
 1. Inspect the package, its README, current target files, and the device's existing symlinks before editing.

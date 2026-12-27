@@ -7,17 +7,17 @@ services:
     container_name: workspace-mcp
     restart: unless-stopped
     user: "1000:1000"
-    working_dir: /home/dyung/Services/workspace-mcp
+    working_dir: /home/dyung/Projects/services/workspace-mcp
     env_file:
-      - /home/dyung/Services/workspace-mcp/.env
+      - /home/dyung/Projects/services/workspace-mcp/.env
     environment:
-      HOME: /home/dyung/Services/workspace-mcp/home
-      UV_CACHE_DIR: /home/dyung/Services/workspace-mcp/uv-cache
-      GOOGLE_MCP_CREDENTIALS_DIR: /home/dyung/Services/workspace-mcp/credentials
+      HOME: /home/dyung/Projects/services/workspace-mcp/home
+      UV_CACHE_DIR: /home/dyung/Projects/services/workspace-mcp/uv-cache
+      GOOGLE_MCP_CREDENTIALS_DIR: /home/dyung/Projects/services/workspace-mcp/credentials
     ports:
       - "127.0.0.1:8003:8003"
     volumes:
-      - /home/dyung/Services/workspace-mcp:/home/dyung/Services/workspace-mcp:rw
+      - /home/dyung/Projects/services/workspace-mcp:/home/dyung/Projects/services/workspace-mcp:rw
     network_mode: bridge
     healthcheck:
       test:

@@ -330,6 +330,7 @@ backup_package_conflicts() {
   local pkg="$1"
   local pkg_dir="$REPO_ROOT/$pkg"
   local rel target_path backup_path resolved_target
+  local rel_dir anc_rel anc_path resolved_anc ancestor_handled
 
   while IFS= read -r -d '' src_file; do
     rel="${src_file#"$pkg_dir/"}"
@@ -348,6 +349,40 @@ backup_package_conflicts() {
         fi
         ;;
     esac
+
+    # Check ancestor components first so we never follow an external directory symlink
+    # and move files out of an external checkout.
+    ancestor_handled=0
+    rel_dir="$(dirname -- "$rel")"
+    if [[ "$rel_dir" != "." ]]; then
+      anc_rel=""
+      IFS='/' read -r -a _parts <<<"$rel_dir"
+      for _part in "${_parts[@]}"; do
+        anc_rel="${anc_rel:+$anc_rel/}$_part"
+        anc_path="$TARGET_DIR/$anc_rel"
+        if [[ -L "$anc_path" ]]; then
+          resolved_anc="$(readlink -f "$anc_path" 2>/dev/null || true)"
+          if [[ -z "$resolved_anc" || "$resolved_anc" != "$REPO_ROOT/"* ]]; then
+            if [[ -z "$BACKUP_ROOT" ]]; then
+              BACKUP_ROOT="$TARGET_DIR/.dotfiles-backup/$(date -u +%Y%m%dT%H%M%SZ)"
+            fi
+            backup_path="$BACKUP_ROOT/$anc_rel"
+            if [[ "$DRY_RUN" -eq 1 ]]; then
+              printf '[dry-run] Would back up external directory symlink: %s -> %s\n' "$anc_path" "$backup_path"
+            else
+              mkdir -p "$(dirname -- "$backup_path")"
+              mv "$anc_path" "$backup_path"
+              printf 'Backed up external directory symlink: %s -> %s\n' "$anc_path" "$backup_path"
+            fi
+            ancestor_handled=1
+            break
+          fi
+        fi
+      done
+    fi
+    if [[ "$ancestor_handled" -eq 1 ]]; then
+      continue
+    fi
 
     target_path="$TARGET_DIR/$rel"
     if [[ -e "$target_path" && ! -L "$target_path" ]]; then

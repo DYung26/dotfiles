@@ -392,7 +392,7 @@ backup_package_conflicts() {
           continue
         fi
         ;;
-      etc/*)
+      etc/*|system/*)
         if [[ "$pkg" == "systemd" ]]; then
           continue
         fi
@@ -500,6 +500,9 @@ for pkg in "${SELECTED_PACKAGES[@]}"; do
   if [[ "$BACKUP_CONFLICTS" -eq 1 ]]; then
     backup_package_conflicts "$pkg"
   fi
+  if [[ "$pkg" == "systemd" ]]; then
+    continue
+  fi
   printf '==> Stowing package: %s\n' "$pkg"
   run_stow "$pkg"
 done
@@ -509,7 +512,7 @@ if [[ "$SKIP_SYSTEMD" -eq 0 && -n "$SYSTEMD_DEVICE" && -d "$REPO_ROOT/systemd" ]
     backup_package_conflicts "systemd"
   fi
   printf '==> Stowing systemd user units (device=%s; stow-only, not auto-enabling)\n' "$SYSTEMD_DEVICE"
-  run_stow --ignore='^etc$' systemd
+  run_stow --ignore='^etc$' --ignore='^system$' systemd
 
   if [[ "$DRY_RUN" -eq 1 ]]; then
     printf '[dry-run] Would run: HOME=%s %s/systemd/bin/select-device-config %s\n' \

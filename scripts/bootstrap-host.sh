@@ -320,7 +320,8 @@ install_host_packages() {
   fi
 
   if command -v apt-get >/dev/null 2>&1; then
-    sudo apt-get update && sudo apt-get install -y "${apt_pkgs[@]}"
+    sudo apt-get update
+    sudo apt-get install -y "${apt_pkgs[@]}"
     mkdir -p "$HOME/.local/bin"
     if command -v fdfind >/dev/null 2>&1 && ! command -v fd >/dev/null 2>&1; then
       ln -sf "$(command -v fdfind)" "$HOME/.local/bin/fd"

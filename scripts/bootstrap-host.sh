@@ -40,7 +40,7 @@ Options:
   --dry-run                 Preview Stow operations without modifying files
   --backup-conflicts        Move conflicting non-symlink target files to
                             <target>/.dotfiles-backup/<timestamp>/ before stowing
-  --install-deps            Install GNU Stow automatically if missing (apt/pacman)
+  --install-deps            Install GNU Stow and core CLI tools (tmux, fzf, nvim, rg, fd, jq, etc.)
   --with-root-systemd       Also stow root units under /etc/systemd/system via sudo
   --skip-systemd            Skip stowing the systemd package and device selection
   --enable-services <list>  Explicit comma-separated user systemd units to enable
@@ -208,12 +208,10 @@ case "$PROFILE" in
       gh
       dokploy
       skilljack
-      aisp
       cloudflared
       mcp
       mcp-shell-privileged
       metamcp-ops
-      pulse
     )
     ;;
   arch)
@@ -304,26 +302,50 @@ if [[ "$LIST_ONLY" -eq 1 ]]; then
   exit 0
 fi
 
+install_host_packages() {
+  local -a apt_pkgs=(
+    stow git curl tmux fzf neovim ripgrep fd-find jq bat zoxide sqlite3 tree htop btrfs-progs bubblewrap
+  )
+  local -a pacman_pkgs=(
+    stow git curl tmux fzf neovim ripgrep fd jq bat eza zoxide sqlite tree htop btrfs-progs bubblewrap
+  )
+
+  if [[ "$DRY_RUN" -eq 1 ]]; then
+    if command -v apt-get >/dev/null 2>&1; then
+      printf '[dry-run] Would install apt packages: %s\n' "${apt_pkgs[*]}"
+    elif command -v pacman >/dev/null 2>&1; then
+      printf '[dry-run] Would install pacman packages: %s\n' "${pacman_pkgs[*]}"
+    fi
+    return 0
+  fi
+
+  if command -v apt-get >/dev/null 2>&1; then
+    sudo apt-get update
+    sudo apt-get install -y "${apt_pkgs[@]}"
+    mkdir -p "$HOME/.local/bin"
+    if command -v fdfind >/dev/null 2>&1 && ! command -v fd >/dev/null 2>&1; then
+      ln -sf "$(command -v fdfind)" "$HOME/.local/bin/fd"
+    fi
+    if command -v batcat >/dev/null 2>&1 && ! command -v bat >/dev/null 2>&1; then
+      ln -sf "$(command -v batcat)" "$HOME/.local/bin/bat"
+    fi
+  elif command -v pacman >/dev/null 2>&1; then
+    sudo pacman -S --needed --noconfirm "${pacman_pkgs[@]}"
+  else
+    printf 'Error: unsupported package manager; install required packages manually.\n' >&2
+    exit 1
+  fi
+}
+
 ensure_stow() {
+  if [[ "$INSTALL_DEPS" -eq 1 ]]; then
+    install_host_packages
+  fi
   if command -v stow >/dev/null 2>&1; then
     return 0
   fi
-  if [[ "$INSTALL_DEPS" -ne 1 ]]; then
-    printf 'Error: GNU Stow is not installed. Re-run with --install-deps or install `stow` manually.\n' >&2
-    exit 1
-  fi
-  if [[ "$DRY_RUN" -eq 1 ]]; then
-    printf '[dry-run] Would install GNU Stow via system package manager\n'
-    return 0
-  fi
-  if command -v apt-get >/dev/null 2>&1; then
-    sudo apt-get update && sudo apt-get install -y stow
-  elif command -v pacman >/dev/null 2>&1; then
-    sudo pacman -S --noconfirm stow
-  else
-    printf 'Error: unsupported package manager; install GNU Stow manually.\n' >&2
-    exit 1
-  fi
+  printf 'Error: GNU Stow is not installed. Re-run with --install-deps or install `stow` manually.\n' >&2
+  exit 1
 }
 
 load_stow_ignore_patterns() {

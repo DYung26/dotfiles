@@ -355,3 +355,6 @@ chronix/.config/chronix/notify.env
 
 # Shaaré staging DB URL for preview DB sync (local-only; Stow links this into ~/.config).
 shaare/.config/shaare/staging-db.env
+
+# OpenAI MCP tunnel runtime credentials (local-only; Stow links this into ~/.config).
+openai-mcp-tunnel/.config/openai-mcp-tunnel/runtime.env

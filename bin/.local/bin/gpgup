@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Boot mode: start the agent without requiring a TTY or unlocking a key.
+if [[ "${1:-}" == "--agent-only" ]]; then
+  gpgconf --launch gpg-agent
+  exit 0
+fi
+
+if [[ ! -t 0 ]]; then
+  echo 'gpgup requires an interactive terminal; use --agent-only for startup.' >&2
+  exit 2
+fi
+
+export GPG_TTY="$(tty)"
+gpg-connect-agent updatestartuptty /bye
+echo 'gpg cache test' | gpg --clearsign
+echo 'gpg cache test' | gpg --clearsign

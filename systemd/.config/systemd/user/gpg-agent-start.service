@@ -2,7 +2,7 @@
 Description=Start the GnuPG agent at user-session startup
 [Service]
 Type=oneshot
-ExecStart=%h/gpgup --agent-only
+ExecStart=%h/.local/bin/gpgup --agent-only
 RemainAfterExit=yes
 [Install]
 WantedBy=default.target

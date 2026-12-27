@@ -19,7 +19,7 @@ for (const filename of ['systemd.env.common', 'systemd.env']) {
   }
 }
 
-const serviceDirectory = path.join(home, 'Services', 'workspace-mcp');
+const serviceDirectory = path.join(home, 'Projects', 'services', 'workspace-mcp');
 const outputFile = path.join(serviceDirectory, '.env');
 if (!fs.existsSync(outputFile)) {
   throw new Error('Refusing to create Workspace MCP env without an existing credentials file: ' + outputFile);

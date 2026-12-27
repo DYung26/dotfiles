@@ -70,6 +70,10 @@ mkdir -p "$EXT_NVIM" "$TMP_HOME/.config"
 printf -- '-- external nvim config\n' > "$EXT_NVIM/init.lua"
 ln -s "$EXT_NVIM" "$TMP_HOME/.config/nvim"
 
+# Also verify .stow-local-ignore excluded target files are left untouched
+mkdir -p "$TMP_HOME/.local/bin"
+printf '#!/usr/bin/env bash\necho keep-me\n' > "$TMP_HOME/.local/bin/agy-acct"
+
 dry_out="$("$BOOTSTRAP" --profile vps --target "$TMP_HOME" --dry-run --backup-conflicts --only bash-droplet,bin,git,ssh,tmux,nvim --enable-services gpg-agent-start.service)"
 assert_eq "dry-run leaves pre-existing .bashrc untouched" "yes" "$([[ -f "$TMP_HOME/.bashrc" && ! -L "$TMP_HOME/.bashrc" ]] && echo yes || echo no)"
 assert_eq "dry-run previews explicit --enable-services" "yes" "$(grep -q 'Would enable user service: systemctl --user enable --now gpg-agent-start.service' <<<"$dry_out" && echo yes || echo no)"
@@ -79,6 +83,7 @@ assert_eq "dry-run previews external directory symlink backup" "yes" "$(grep -q 
 assert_symlink_into_repo "vps .bashrc symlinked into repo" "$TMP_HOME/.bashrc"
 assert_symlink_into_repo "vps .local/bin/gpgup symlinked into repo" "$TMP_HOME/.local/bin/gpgup"
 assert_eq "vps .local/bin/gpgup is executable" "yes" "$([[ -x "$TMP_HOME/.local/bin/gpgup" ]] && echo yes || echo no)"
+assert_eq "stow-ignored .local/bin/agy-acct remains untouched" "yes" "$([[ -f "$TMP_HOME/.local/bin/agy-acct" && ! -L "$TMP_HOME/.local/bin/agy-acct" ]] && echo yes || echo no)"
 assert_symlink_into_repo "vps .gitignore_global symlinked into repo" "$TMP_HOME/.gitignore_global"
 assert_symlink_into_repo "vps .ssh/config symlinked into repo" "$TMP_HOME/.ssh/config"
 assert_symlink_into_repo "vps .tmux.conf symlinked into repo" "$TMP_HOME/.tmux.conf"
@@ -87,7 +92,14 @@ assert_eq "pre-existing .bashrc was backed up" "yes" "$(find "$TMP_HOME/.dotfile
 assert_eq "external nvim checkout init.lua remains untouched" "yes" "$([[ -f "$EXT_NVIM/init.lua" ]] && echo yes || echo no)"
 assert_eq "external nvim directory symlink was backed up" "yes" "$(find "$TMP_HOME/.dotfiles-backup" -type l -name 'nvim' | grep -q '.' && echo yes || echo no)"
 
-# 5. Idempotent re-run succeeds
+# 5. Repo-owned directory symlink preserves repository source files under --backup-conflicts
+TMP_HOME_FOLDED="$TMP_WORK/home-folded"
+mkdir -p "$TMP_HOME_FOLDED/.config"
+ln -s "../../repo/nvim/.config/nvim" "$TMP_HOME_FOLDED/.config/nvim"
+"$BOOTSTRAP" --profile vps --target "$TMP_HOME_FOLDED" --backup-conflicts --only nvim >/dev/null
+assert_eq "repo-owned nvim init.lua preserved after --backup-conflicts" "yes" "$([[ -f "$REPO_ROOT/nvim/.config/nvim/init.lua" ]] && echo yes || echo no)"
+
+# 6. Idempotent re-run succeeds
 "$BOOTSTRAP" --profile vps --target "$TMP_HOME" --only bash-droplet,bin,git,ssh,tmux,nvim >/dev/null
 printf 'PASS: idempotent re-run succeeds\n'
 pass=$((pass + 1))

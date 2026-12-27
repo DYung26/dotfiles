@@ -326,11 +326,60 @@ ensure_stow() {
   fi
 }
 
+load_stow_ignore_patterns() {
+  local pkg_dir="$1"
+  local ignore_file line
+  STOW_IGNORE_PATTERNS=()
+
+  local -a ignore_files=()
+  if [[ -f "$pkg_dir/.stow-local-ignore" ]]; then
+    ignore_files+=("$pkg_dir/.stow-local-ignore")
+  fi
+  if [[ -f "$REPO_ROOT/.stow-local-ignore" ]]; then
+    ignore_files+=("$REPO_ROOT/.stow-local-ignore")
+  fi
+
+  for ignore_file in "${ignore_files[@]}"; do
+    while IFS= read -r line || [[ -n "$line" ]]; do
+      line="${line%%#*}"
+      line="${line#"${line%%[![:space:]]*}"}"
+      line="${line%"${line##*[![:space:]]}"}"
+      [[ -z "$line" ]] && continue
+      STOW_IGNORE_PATTERNS+=("$line")
+    done < "$ignore_file"
+  done
+}
+
+is_stow_ignored_rel() {
+  local rel="$1"
+  local pat segment
+  local -a _segs
+
+  for pat in "${STOW_IGNORE_PATTERNS[@]}"; do
+    if [[ "$pat" == *"/"* ]]; then
+      if [[ "/$rel" =~ $pat ]]; then
+        return 0
+      fi
+    else
+      IFS='/' read -r -a _segs <<<"$rel"
+      for segment in "${_segs[@]}"; do
+        if [[ "$segment" =~ $pat ]]; then
+          return 0
+        fi
+      done
+    fi
+  done
+
+  return 1
+}
+
 backup_package_conflicts() {
   local pkg="$1"
   local pkg_dir="$REPO_ROOT/$pkg"
   local rel target_path backup_path resolved_target
   local rel_dir anc_rel anc_path resolved_anc ancestor_handled
+
+  load_stow_ignore_patterns "$pkg_dir"
 
   while IFS= read -r -d '' src_file; do
     rel="${src_file#"$pkg_dir/"}"
@@ -349,6 +398,10 @@ backup_package_conflicts() {
         fi
         ;;
     esac
+
+    if is_stow_ignored_rel "$rel"; then
+      continue
+    fi
 
     # Check ancestor components first so we never follow an external directory symlink
     # and move files out of an external checkout.
@@ -385,6 +438,13 @@ backup_package_conflicts() {
     fi
 
     target_path="$TARGET_DIR/$rel"
+    resolved_target="$(readlink -f "$target_path" 2>/dev/null || true)"
+    # Never move files that already resolve inside the dotfiles repository
+    # (for example, through an existing repo-owned directory symlink).
+    if [[ -n "$resolved_target" && "$resolved_target" == "$REPO_ROOT/"* ]]; then
+      continue
+    fi
+
     if [[ -e "$target_path" && ! -L "$target_path" ]]; then
       if [[ -z "$BACKUP_ROOT" ]]; then
         BACKUP_ROOT="$TARGET_DIR/.dotfiles-backup/$(date -u +%Y%m%dT%H%M%SZ)"
@@ -398,7 +458,6 @@ backup_package_conflicts() {
         printf 'Backed up conflict: %s -> %s\n' "$target_path" "$backup_path"
       fi
     elif [[ -L "$target_path" ]]; then
-      resolved_target="$(readlink -f "$target_path" 2>/dev/null || true)"
       if [[ -n "$resolved_target" && "$resolved_target" != "$REPO_ROOT/"* ]]; then
         if [[ -z "$BACKUP_ROOT" ]]; then
           BACKUP_ROOT="$TARGET_DIR/.dotfiles-backup/$(date -u +%Y%m%dT%H%M%SZ)"

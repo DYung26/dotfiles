@@ -1,0 +1,19 @@
+[Unit]
+Description=Contabo mcp-shell bridge (stdio to Streamable HTTP)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+KillMode=process
+LimitNOFILE=65536:524288
+Type=simple
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/usr/local/sbin:%h/go/bin:%h/.cargo/bin
+Environment=MCP_SHELL_SEC_CONFIG_FILE=%h/.config/mcp-shell/security.yaml
+EnvironmentFile=%h/.config/mcp-shell/sudo.env
+UnsetEnvironment=DBUS_SESSION_BUS_ADDRESS SSH_AUTH_SOCK GSM_SKIP_SSH_AGENT_WORKAROUND
+ExecStart=%h/.local/bin/mcp-proxy --port=8090 --host=172.17.0.1 --pass-environment -- %h/.local/bin/mcp-shell
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target

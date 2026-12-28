@@ -210,7 +210,6 @@ case "$PROFILE" in
       skilljack
       cloudflared
       mcp
-      mcp-shell-privileged
       metamcp-ops
     )
     ;;

@@ -31,6 +31,16 @@ Install system-level units only on machines that need them (currently the VPS):
 
 System-level units use explicit /home/dyung paths because %h in the system manager resolves in the manager's context, not to the User= account's home.
 
+## VPS mcp-shell privileged environment
+
+The VPS `mcp-shell-proxy.service` loads the owner-only, application-specific
+`~/.config/mcp-shell/sudo.env` through `EnvironmentFile`. Its proxy process passes
+the service environment to `mcp-shell`, while the unit explicitly removes the
+SSH-agent and D-Bus socket variables. `mcp-shell` consumes and unsets
+`MCP_SHELL_SUDO_PASSWORD` during startup before it launches shell jobs. Keep the
+secret file local, mode `0600`, and outside Git/Syncthing; never put the password
+in `ExecStart` arguments or unit text.
+
 ## Device activation
 
 - Arch: enable EchoProfile under graphical-session.target; Playwright MCP, MCP services, Multica and applicable maintenance timers. MCP Relay and Pulse remain disabled until their missing configuration or socket conflict is resolved.

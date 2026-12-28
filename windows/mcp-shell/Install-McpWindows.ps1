@@ -17,7 +17,6 @@ $CloudflaredEnvFile = Join-Path $CloudflaredDir 'tunnel.conf'
 $CredentialName = '5d72e218-636e-4184-85cf-4b7a25acc383.json'
 $CredentialTarget = Join-Path $CloudflaredDir $CredentialName
 $CloudflaredCert = Join-Path $CloudflaredDir 'cert.pem'
-$PolicyTemplate = Join-Path (Split-Path $RepoRoot -Parent) 'mcp-shell\dotfiles\.config\mcp-shell\security.windows.yaml'
 $PolicyTarget = Join-Path $LocalRoot 'security.yaml'
 $CloudflaredTemplate = Join-Path $RepoRoot 'cloudflared\.cloudflared\config.windows.yml'
 $StartProxyScript = Join-Path $LocalRoot 'Start-McpShellProxy.ps1'
@@ -35,6 +34,11 @@ if (-not $McpShellSource) {
     foreach ($candidate in @((Join-Path $projectsRoot 'mcp-shell'), (Join-Path $projectsRoot 'mcp-shell-src'))) {
         if (Test-Path (Join-Path $candidate 'go.mod')) { $McpShellSource = $candidate; break }
     }
+}
+$PolicyTemplate = if ($McpShellSource) {
+    Join-Path $McpShellSource 'dotfiles\.config\mcp-shell\security.windows.yaml'
+} else {
+    Join-Path (Split-Path $RepoRoot -Parent) 'mcp-shell\dotfiles\.config\mcp-shell\security.windows.yaml'
 }
 function Refresh-UserPath {
     $candidates = @($BinDir, $GoBin, 'C:\Program Files\Go\bin', 'C:\Program Files\Git\bin', 'C:\Program Files\Git\usr\bin')

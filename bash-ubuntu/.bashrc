@@ -135,6 +135,9 @@ if [ -f "$HOME/.config/mcp-relay/watcher-env" ]; then
 fi
 
 
+# Disable silent Antigravity CLI auto-updates so upgrades happen intentionally.
+export AGY_CLI_DISABLE_AUTO_UPDATE=true
+
 # Keep GPG pinentry attached to the current interactive SSH terminal.
 if [[ $- == *i* ]] && command -v gpg-connect-agent >/dev/null 2>&1; then
   export GPG_TTY="$(tty 2>/dev/null || true)"

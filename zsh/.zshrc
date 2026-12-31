@@ -3,6 +3,7 @@
 
 
 # Added by Antigravity CLI installer
+export AGY_CLI_DISABLE_AUTO_UPDATE=true
 case ":$PATH:" in
   *":$HOME/.local/bin:"*) ;;
   *) export PATH="$HOME/.local/bin:$PATH" ;;

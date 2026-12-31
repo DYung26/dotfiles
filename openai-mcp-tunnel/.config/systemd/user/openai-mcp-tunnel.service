@@ -1,0 +1,18 @@
+[Unit]
+Description=OpenAI Secure MCP Tunnel for VPS mcp-shell
+Wants=network-online.target mcp-shell-proxy.service
+After=network-online.target mcp-shell-proxy.service
+
+[Service]
+Type=simple
+EnvironmentFile=%h/.config/openai-mcp-tunnel/runtime.env
+WorkingDirectory=%h
+# Wait until mcp-shell-proxy (172.17.0.1:8090) is actually accepting connections so
+# tunnel-client never aborts its startup catalog / control-plane poller on boot races.
+ExecStartPre=/bin/bash -c 'for i in $(seq 1 30); do (echo >/dev/tcp/172.17.0.1/8090) 2>/dev/null && exit 0; sleep 1; done; echo "mcp-shell-proxy 172.17.0.1:8090 not ready after 30s" >&2; exit 1'
+ExecStart=%h/.local/bin/tunnel-client run --log.level=info --log.format=struct-text
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

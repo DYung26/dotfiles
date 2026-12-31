@@ -7,6 +7,7 @@ if (-not (Test-Path $python)) {
   $python = Join-Path $env:LOCALAPPDATA 'uv\tools\echoprofile\Scripts\python.exe'
 }
 Set-Location $env:USERPROFILE
+$env:PYTHONPATH = Join-Path $env:USERPROFILE 'Projects\echoprofile'
 $env:ECHOPROFILE_MCP_HOST = '100.98.45.0'
 $env:ECHOPROFILE_MCP_PORT = '8757'
 $env:ECHOPROFILE_API_URL = 'http://127.0.0.1:8756'

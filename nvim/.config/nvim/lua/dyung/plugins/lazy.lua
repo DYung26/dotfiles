@@ -133,7 +133,7 @@ require("lazy").setup({
       }
       vim.cmd([[
         function! MkdpRemoteOpen(url) abort
-          let l:url = substitute(a:url, '^http://[^:]*:[0-9]*', 'https://ubuntu-s-1vcpu-1gb-sfo3-01.tail2e27e5.ts.net:8443', '')
+          let l:url = substitute(a:url, '^http://[^:]*:[0-9]*', 'https://vmi3830590.tail2e27e5.ts.net:8443', '')
           echom 'Markdown preview (open on your device): ' . l:url
         endfunction
       ]])

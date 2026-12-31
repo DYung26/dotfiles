@@ -100,7 +100,7 @@ Git's `.gitignore` and Syncthing's `.stignore` do not stop GNU Stow from linking
 | Environment | Bash profile | Systemd profile | Notes |
 |---|---|---|---|
 | Arch Linux (`archlinux`) | `bash-archlinux` | `arch` | Current Arch desktop configuration |
-| Ubuntu VPS (`ubuntu-s-1vcpu-1gb-sfo3-01`) | `bash-droplet` | `vps` | VPS configuration; `bash-ubuntu` is the generic Ubuntu profile |
+| Ubuntu VPS (`vps`) | `bash-droplet` | `vps` | VPS configuration; `bash-ubuntu` is the generic Ubuntu profile |
 | Omarchy (`omarchy`) | Omarchy-native shell configuration | `omarchy` | Its current Bash/Zsh startup files are not Stow-managed; do not replace them with an Arch profile without reviewing the host setup |
 | GitHub Codespaces | `bash-codespaces` | — | Copy the `devcontainer` package into the target project as its README describes; do not Stow it as a home package |
 | Windows Git Bash | `bash-git-bash` | — | Use the Windows-specific package only on Windows |

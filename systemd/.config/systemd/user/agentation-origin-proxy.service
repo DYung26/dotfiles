@@ -6,7 +6,7 @@ Wants=network-online.target
 [Service]
 Type=simple
 WorkingDirectory=%h/Projects/agentation-mcp
-Environment=AGENTATION_ALLOWED_ORIGINS=https://app.dev.shaarenow.com,https://user.dev.shaarenow.com,https://sparkler.dev.shaarenow.com,https://admin.dev.shaarenow.com,https://www.getshaare.com,https://staging.inkuire.com,https://inkuire.com,http://localhost:3000,http://localhost:3001,http://localhost:3002,http://localhost:8081,http://127.0.0.1:3000,http://127.0.0.1:3001,http://127.0.0.1:3002,http://127.0.0.1:8081
+Environment=AGENTATION_ALLOWED_ORIGINS=https://app.dev.shaarenow.com,https://user.dev.shaarenow.com,https://sparkler.dev.shaarenow.com,https://admin.dev.shaarenow.com,https://www.getshaare.com,https://staging.inkuire.com,https://inkuire.com,https://vmi3830590.tail2e27e5.ts.net:15443,http://localhost:3000,http://localhost:3001,http://localhost:3002,http://localhost:4173,http://localhost:8081,http://127.0.0.1:3000,http://127.0.0.1:3001,http://127.0.0.1:3002,http://127.0.0.1:4173,http://127.0.0.1:8081
 EnvironmentFile=%h/.config/dotfiles/systemd/systemd.env.common
 EnvironmentFile=%h/.config/dotfiles/systemd/systemd.env
 ExecStart=%h/Projects/dotfiles/systemd/bin/nvm-exec node origin-proxy.js
